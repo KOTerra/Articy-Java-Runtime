@@ -49,7 +49,7 @@ public class ArticyLoader {
             }
         }
 
-        // 3. Resolve Hierarchy
+        // 3. Resolve Hierarchy (populates parentId and children lists)
         if (manifest.has("Hierarchy")) {
             String hierarchyFile = manifest.get("Hierarchy").get("FileName").asText();
             loadHierarchy(new File(exportDir, hierarchyFile));
@@ -112,38 +112,42 @@ public class ArticyLoader {
         loadGlobalVariables(mapper.readTree(file));
     }
 
+    /**
+     * Parses global_variables.json and calls {@link ArticyVariableManager#declareVariable}
+     * so that types are recorded for later enforcement.
+     * Supports both "GlobalVariables" (Dracula/ManicManfred format with Namespace/Variable keys)
+     * and "VariableSets" (test-project format with Name keys).
+     */
     private void loadGlobalVariables(JsonNode root) {
         if (root.has("GlobalVariables")) {
             for (JsonNode setNode : root.get("GlobalVariables")) {
                 String setName = setNode.get("Namespace").asText();
                 for (JsonNode varNode : setNode.get("Variables")) {
-                    String varName = varNode.get("Variable").asText();
-                    String type = varNode.get("Type").asText();
-                    String valueStr = varNode.get("Value").asText();
-
-                    Object value = valueStr;
-                    if ("Boolean".equals(type)) value = Boolean.parseBoolean(valueStr);
-                    else if ("Integer".equals(type)) value = Integer.parseInt(valueStr);
-
-                    variableManager.setVariable(setName, varName, value);
+                    String varName   = varNode.get("Variable").asText();
+                    String type      = varNode.get("Type").asText();
+                    String valueStr  = varNode.get("Value").asText();
+                    Object value = parseValue(type, valueStr);
+                    variableManager.declareVariable(setName, varName, type, value);
                 }
             }
         } else if (root.has("VariableSets")) {
             for (JsonNode setNode : root.get("VariableSets")) {
                 String setName = setNode.get("Name").asText();
                 for (JsonNode varNode : setNode.get("Variables")) {
-                    String varName = varNode.get("Name").asText();
-                    String type = varNode.get("Type").asText();
-                    String valueStr = varNode.get("Value").asText();
-
-                    Object value = valueStr;
-                    if ("Boolean".equals(type)) value = Boolean.parseBoolean(valueStr);
-                    else if ("Integer".equals(type)) value = Integer.parseInt(valueStr);
-
-                    variableManager.setVariable(setName, varName, value);
+                    String varName   = varNode.get("Name").asText();
+                    String type      = varNode.get("Type").asText();
+                    String valueStr  = varNode.get("Value").asText();
+                    Object value = parseValue(type, valueStr);
+                    variableManager.declareVariable(setName, varName, type, value);
                 }
             }
         }
+    }
+
+    private Object parseValue(String type, String valueStr) {
+        if ("Boolean".equals(type)) return Boolean.parseBoolean(valueStr);
+        if ("Integer".equals(type)) return Integer.parseInt(valueStr);
+        return valueStr; // String
     }
 
     private void loadHierarchy(File file) throws IOException {
@@ -152,18 +156,30 @@ public class ArticyLoader {
 
     private void loadHierarchy(JsonNode root) {
         if (root.has("Hierarchy")) {
-            parseHierarchyNode(root.get("Hierarchy"), 0);
+            parseHierarchyNode(root.get("Hierarchy"), 0L);
         } else {
-            parseHierarchyNode(root, 0);
+            parseHierarchyNode(root, 0L);
         }
     }
 
+    /**
+     * Recursively resolves the hierarchy tree.
+     * Sets {@code parentId} on each object AND populates the parent's {@code children} list
+     * (previously the children list was never filled, making it always empty).
+     */
     private void parseHierarchyNode(JsonNode node, long parentId) {
         if (node == null) return;
         long id = ArticyDatabase.parseHexId(node.get("Id").asText());
         ArticyObject obj = database.getObject(id, ArticyObject.class);
         if (obj != null) {
             obj.setParentId(parentId);
+            // Populate parent's children list (fixes the always-empty children bug)
+            if (parentId != 0L) {
+                ArticyObject parent = database.getObject(parentId, ArticyObject.class);
+                if (parent != null) {
+                    parent.addChild(obj);
+                }
+            }
         }
 
         if (node.has("Children")) {
@@ -215,21 +231,36 @@ public class ArticyLoader {
         } else if (obj instanceof AssetObject) {
             AssetObject a = (AssetObject) obj;
             if (props.has("AssetRef")) a.setAssetRef(props.get("AssetRef").asText());
-            if (node.has("AssetCategory")) a.setCategory(node.get("AssetCategory").asText());
+            // AssetCategory may live at the root JSON node level or inside Properties
+            if (node.has("AssetCategory")) {
+                a.setCategory(node.get("AssetCategory").asText());
+            } else if (props.has("AssetCategory")) {
+                a.setCategory(props.get("AssetCategory").asText());
+            }
         }
 
         database.registerObject(obj);
     }
 
+    /**
+     * Parses input and output pins from the object's Properties node.
+     * Each parsed Pin is also registered in the database for O(1) pin-by-ID lookups.
+     */
     private void parseFlowProperties(FlowObject flowObj, JsonNode props) {
         if (props.has("InputPins")) {
             for (JsonNode pinNode : props.get("InputPins")) {
-                flowObj.getInputPins().add(parsePin(pinNode));
+                Pin pin = parsePin(pinNode);
+                pin.setOwnerId(flowObj.getId());
+                flowObj.getInputPins().add(pin);
+                database.registerPin(pin);
             }
         }
         if (props.has("OutputPins")) {
             for (JsonNode pinNode : props.get("OutputPins")) {
-                flowObj.getOutputPins().add(parsePin(pinNode));
+                Pin pin = parsePin(pinNode);
+                pin.setOwnerId(flowObj.getId());
+                flowObj.getOutputPins().add(pin);
+                database.registerPin(pin);
             }
         }
     }
@@ -239,7 +270,7 @@ public class ArticyLoader {
         pin.setId(ArticyDatabase.parseHexId(node.get("Id").asText()));
         if (node.has("Text")) pin.setScript(node.get("Text").asText());
         if (node.has("Expression")) pin.setScript(node.get("Expression").asText());
-        
+
         if (node.has("Connections")) {
             for (JsonNode connNode : node.get("Connections")) {
                 long targetPin = ArticyDatabase.parseHexId(connNode.get("TargetPin").asText());

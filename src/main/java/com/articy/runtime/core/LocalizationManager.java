@@ -4,16 +4,23 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.File;
 import java.io.IOException;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Manages localized text for Articy objects.
  * Supports multiple languages and fallbacks.
+ * Thread-safe: uses ConcurrentHashMap and a volatile language field.
  */
 public class LocalizationManager {
-    private final Map<String, Map<String, String>> localizations = new HashMap<>();
-    private String currentLanguage = "en";
+    /**
+     * Shared ObjectMapper instance. Jackson ObjectMapper is thread-safe after construction,
+     * so it is safe to share across all loadFromStream calls.
+     */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    private final Map<String, Map<String, String>> localizations = new ConcurrentHashMap<>();
+    private volatile String currentLanguage = "en";
 
     /**
      * Loads localization data from an Articy localization JSON file.
@@ -28,19 +35,18 @@ public class LocalizationManager {
      * Loads localization data from an Articy localization JSON input stream.
      */
     public void loadFromStream(java.io.InputStream stream) throws IOException {
-        ObjectMapper mapper = new ObjectMapper();
-        JsonNode root = mapper.readTree(stream);
-        
+        JsonNode root = MAPPER.readTree(stream);
+
         // Handle both root-level entries and wrapped in "L10n"
         JsonNode l10n = root.has("L10n") ? root.get("L10n") : root;
-        
+
         if (l10n != null && l10n.isObject()) {
             l10n.fields().forEachRemaining(entry -> {
                 String key = entry.getKey();
                 JsonNode languages = entry.getValue();
                 if (!languages.isObject()) return;
-                
-                Map<String, String> langMap = new HashMap<>();
+
+                Map<String, String> langMap = new ConcurrentHashMap<>();
                 languages.fields().forEachRemaining(langEntry -> {
                     String lang = langEntry.getKey();
                     JsonNode langNode = langEntry.getValue();

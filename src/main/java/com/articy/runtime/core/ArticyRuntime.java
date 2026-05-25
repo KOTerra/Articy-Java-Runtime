@@ -11,13 +11,18 @@ import java.io.IOException;
  * Manages the database, variable manager, expression engine, and localization.
  */
 public class ArticyRuntime {
+
+    /** Current version of the Articy Java Runtime library. */
+    public static final String VERSION = "1.1.0";
+
     private static ArticyDatabase database;
     private static ArticyVariableManager variableManager;
     private static ExpressoEngine engine;
     private static LocalizationManager localizationManager;
     private static ArticyFlowPlayer flowPlayer;
 
-    private static final java.util.Map<String, Class<? extends com.articy.runtime.model.ArticyObject>> customTypeRegistry = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.Map<String, Class<? extends com.articy.runtime.model.ArticyObject>> customTypeRegistry =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     /**
      * Registers a custom Java class to be instantiated for a specific Articy type.
@@ -44,6 +49,7 @@ public class ArticyRuntime {
      * @throws IOException If loading fails.
      */
     public static ArticyDatabase initialize(String exportDir, IScriptMethodProvider methodProvider) throws IOException {
+        System.out.println("[ArticyRuntime v" + VERSION + "] Initializing from directory: " + exportDir);
         database = new ArticyDatabase();
         variableManager = new ArticyVariableManager();
         engine = new ExpressoEngine(methodProvider);
@@ -51,7 +57,7 @@ public class ArticyRuntime {
 
         ArticyLoader loader = new ArticyLoader(database, variableManager);
         loader.loadFromDirectory(exportDir);
-        
+
         // Load localization from directory (looking for any localization.json)
         File dir = new File(exportDir);
         File[] files = dir.listFiles((d, name) -> name.endsWith("localization.json"));
@@ -61,6 +67,7 @@ public class ArticyRuntime {
             }
         }
 
+        System.out.println("[ArticyRuntime v" + VERSION + "] Initialization complete.");
         return database;
     }
 
@@ -72,6 +79,7 @@ public class ArticyRuntime {
      * @throws IOException If loading fails.
      */
     public static ArticyDatabase initializeFromArchive(String archivePath, IScriptMethodProvider methodProvider) throws IOException {
+        System.out.println("[ArticyRuntime v" + VERSION + "] Initializing from archive: " + archivePath);
         database = new ArticyDatabase();
         variableManager = new ArticyVariableManager();
         engine = new ExpressoEngine(methodProvider);
@@ -94,6 +102,7 @@ public class ArticyRuntime {
             }
         }
 
+        System.out.println("[ArticyRuntime v" + VERSION + "] Initialization complete.");
         return database;
     }
 
@@ -113,6 +122,12 @@ public class ArticyRuntime {
         return engine;
     }
 
+    /**
+     * Returns the stored convenience flow player handle.
+     * Note: ArticyFlowPlayer is designed for per-traversal instantiation; this handle
+     * is a convenience for simple single-flow games. For multiple simultaneous flows,
+     * instantiate ArticyFlowPlayer directly.
+     */
     public static ArticyFlowPlayer getFlowPlayer() {
         return flowPlayer;
     }
