@@ -53,4 +53,21 @@ public interface IScriptMethodProvider {
     default boolean isShadowState() {
         return false;
     }
+
+    /**
+     * Returns {@code true} to take over a built-in Expresso function name
+     * (e.g. {@code print}, {@code random}, {@code getObj}, {@code getProp}, {@code getSeenCounter}).
+     *
+     * <p>Defaults to {@code false}, so the runtime's built-in implementation wins and the host is
+     * only consulted for genuinely unknown method names. Hosts that previously registered their own
+     * implementation of a now-built-in name (most commonly {@code print}) <strong>must</strong>
+     * override this method to return {@code true} for that name to preserve the old behaviour; the
+     * engine will then route the call to {@link #invokeCustomMethod(String, Object...)}.
+     *
+     * @param name the built-in function name being dispatched.
+     * @return {@code true} to divert the call to {@link #invokeCustomMethod(String, Object...)}.
+     */
+    default boolean overridesBuiltin(String name) {
+        return false;
+    }
 }
