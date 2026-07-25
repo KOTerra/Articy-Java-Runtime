@@ -1,0 +1,15 @@
+{"Objects":[
+ {"Type":"Entity","Properties":{"Id":"0x200","TechnicalName":"CHR_A","DisplayName":"Character A"},
+  "Template":{"Stats":{"Morale":10,"Level":1,"Rating":0.0,"Name":"base"}}},
+
+ {"Type":"DialogueFragment","Properties":{"Id":"0x100","TechnicalName":"FRAG_INTRO","Text":"Intro line","Speaker":"0x200",
+  "InputPins":[{"Id":"0x101","Text":""}],
+  "OutputPins":[{"Id":"0x102","Text":"","Connections":[{"TargetPin":"0x111","Target":"0x110","Label":""}]}]}},
+
+ {"Type":"Hub","Properties":{"Id":"0x110","TechnicalName":"HUB_MID","DisplayName":"Hub",
+  "InputPins":[{"Id":"0x111","Text":""}],
+  "OutputPins":[{"Id":"0x112","Text":"","Connections":[{"TargetPin":"0x121","Target":"0x120","Label":""}]}]}},
+
+ {"Type":"DialogueFragment","Properties":{"Id":"0x120","TechnicalName":"FRAG_END","Text":"End line",
+  "InputPins":[{"Id":"0x121","Text":""}],"OutputPins":[{"Id":"0x122","Text":"","Connections":[]}]}}
+]}

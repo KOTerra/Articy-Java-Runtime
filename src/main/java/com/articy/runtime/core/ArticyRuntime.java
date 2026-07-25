@@ -3,23 +3,24 @@ package com.articy.runtime.core;
 import com.articy.runtime.logic.ArticyVariableManager;
 import com.articy.runtime.logic.ExpressoEngine;
 import com.articy.runtime.logic.IScriptMethodProvider;
-import java.io.File;
 import java.io.IOException;
 
 /**
  * Central entry point for the Articy runtime.
- * Manages the database, variable manager, expression engine, and localization.
+ *
+ * <p>Historically every service here was static, which meant loading a second project silently
+ * repointed the shared managers and orphaned the first project. The runtime now delegates to an
+ * instance-scoped {@link ArticySession}; the static methods are retained unchanged for backward
+ * compatibility and operate on a single "default" session. Hosts that need to load multiple
+ * projects side by side should use {@link ArticySession} directly (or {@link #getSession()} /
+ * {@link #setSession(ArticySession)}).
  */
 public class ArticyRuntime {
 
     /** Current version of the Articy Java Runtime library. */
     public static final String VERSION = "1.1.0";
 
-    private static ArticyDatabase database;
-    private static ArticyVariableManager variableManager;
-    private static ExpressoEngine engine;
-    private static LocalizationManager localizationManager;
-    private static ArticyFlowPlayer flowPlayer;
+    private static ArticySession defaultSession;
 
     private static final java.util.Map<String, Class<? extends com.articy.runtime.model.ArticyObject>> customTypeRegistry =
             new java.util.concurrent.ConcurrentHashMap<>();
@@ -43,6 +44,7 @@ public class ArticyRuntime {
 
     /**
      * Initializes the runtime by loading data from the specified export directory.
+     * Replaces the default session.
      * @param exportDir The path to the Articy JSON export directory.
      * @param methodProvider Provider for custom script methods.
      * @return The initialized ArticyDatabase.
@@ -50,29 +52,14 @@ public class ArticyRuntime {
      */
     public static ArticyDatabase initialize(String exportDir, IScriptMethodProvider methodProvider) throws IOException {
         System.out.println("[ArticyRuntime v" + VERSION + "] Initializing from directory: " + exportDir);
-        database = new ArticyDatabase();
-        variableManager = new ArticyVariableManager();
-        engine = new ExpressoEngine(methodProvider);
-        localizationManager = new LocalizationManager();
-
-        ArticyLoader loader = new ArticyLoader(database, variableManager);
-        loader.loadFromDirectory(exportDir);
-
-        // Load localization from directory (looking for any localization.json)
-        File dir = new File(exportDir);
-        File[] files = dir.listFiles((d, name) -> name.endsWith("localization.json"));
-        if (files != null) {
-            for (File f : files) {
-                localizationManager.loadFromFile(f);
-            }
-        }
-
+        defaultSession = ArticySession.fromDirectory(exportDir, methodProvider);
         System.out.println("[ArticyRuntime v" + VERSION + "] Initialization complete.");
-        return database;
+        return defaultSession.getDatabase();
     }
 
     /**
      * Initializes the runtime by loading data from a .articygen archive.
+     * Replaces the default session.
      * @param archivePath The path to the .articygen archive file.
      * @param methodProvider Provider for custom script methods.
      * @return The initialized ArticyDatabase.
@@ -80,46 +67,40 @@ public class ArticyRuntime {
      */
     public static ArticyDatabase initializeFromArchive(String archivePath, IScriptMethodProvider methodProvider) throws IOException {
         System.out.println("[ArticyRuntime v" + VERSION + "] Initializing from archive: " + archivePath);
-        database = new ArticyDatabase();
-        variableManager = new ArticyVariableManager();
-        engine = new ExpressoEngine(methodProvider);
-        localizationManager = new LocalizationManager();
-
-        File archiveFile = new File(archivePath);
-        ArticyLoader loader = new ArticyLoader(database, variableManager);
-        loader.loadFromArchive(archiveFile);
-
-        // Load all localization.json files from the archive
-        try (java.util.zip.ZipFile zip = new java.util.zip.ZipFile(archiveFile)) {
-            java.util.Enumeration<? extends java.util.zip.ZipEntry> entries = zip.entries();
-            while (entries.hasMoreElements()) {
-                java.util.zip.ZipEntry entry = entries.nextElement();
-                if (entry.getName().endsWith("localization.json")) {
-                    try (java.io.InputStream is = zip.getInputStream(entry)) {
-                        localizationManager.loadFromStream(is);
-                    }
-                }
-            }
-        }
-
+        defaultSession = ArticySession.fromArchive(archivePath, methodProvider);
         System.out.println("[ArticyRuntime v" + VERSION + "] Initialization complete.");
-        return database;
+        return defaultSession.getDatabase();
+    }
+
+    /**
+     * Returns the default session backing the static accessors, or null before {@code initialize}.
+     */
+    public static ArticySession getSession() {
+        return defaultSession;
+    }
+
+    /**
+     * Replaces the default session backing the static accessors. Lets hosts that build sessions
+     * directly wire one up as the static default.
+     */
+    public static void setSession(ArticySession session) {
+        defaultSession = session;
     }
 
     public static LocalizationManager getLocalization() {
-        return localizationManager;
+        return defaultSession != null ? defaultSession.getLocalization() : null;
     }
 
     public static ArticyDatabase getDatabase() {
-        return database;
+        return defaultSession != null ? defaultSession.getDatabase() : null;
     }
 
     public static ArticyVariableManager getVariableManager() {
-        return variableManager;
+        return defaultSession != null ? defaultSession.getVariableManager() : null;
     }
 
     public static ExpressoEngine getEngine() {
-        return engine;
+        return defaultSession != null ? defaultSession.getEngine() : null;
     }
 
     /**
@@ -129,10 +110,12 @@ public class ArticyRuntime {
      * instantiate ArticyFlowPlayer directly.
      */
     public static ArticyFlowPlayer getFlowPlayer() {
-        return flowPlayer;
+        return defaultSession != null ? defaultSession.getFlowPlayer() : null;
     }
 
     public static void setFlowPlayer(ArticyFlowPlayer player) {
-        flowPlayer = player;
+        if (defaultSession != null) {
+            defaultSession.setFlowPlayer(player);
+        }
     }
 }
