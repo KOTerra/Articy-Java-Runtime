@@ -1,0 +1,168 @@
+{
+ "Objects": [
+  {
+   "Type": "Entity",
+   "Properties": { "Id": "0x200", "TechnicalName": "CHR_A", "DisplayName": "Character A" }
+  },
+  {
+   "Type": "Entity",
+   "Properties": { "Id": "0x210", "TechnicalName": "CHR_B", "DisplayName": "Character B" }
+  },
+
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x100",
+    "TechnicalName": "ROOM",
+    "Text": "You enter the room.",
+    "Speaker": "0x200",
+    "InputPins": [ { "Id": "0x101", "Text": "" } ],
+    "OutputPins": [
+     { "Id": "0x102", "Text": "", "Connections": [ { "TargetPin": "0x111", "Target": "0x110", "Label": "" } ] }
+    ]
+   }
+  },
+  {
+   "Type": "Condition",
+   "Properties": {
+    "Id": "0x110",
+    "TechnicalName": "GATE_ONCE",
+    "Expression": "once()",
+    "InputPins": [ { "Id": "0x111", "Text": "" } ],
+    "OutputPins": [
+     { "Id": "0x112", "Text": "", "Connections": [ { "TargetPin": "0x121", "Target": "0x120", "Label": "" } ] },
+     { "Id": "0x113", "Text": "", "Connections": [ { "TargetPin": "0x131", "Target": "0x130", "Label": "" } ] }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x120",
+    "TechnicalName": "FIRST",
+    "Text": "The first time only.",
+    "InputPins": [ { "Id": "0x121", "Text": "" } ],
+    "OutputPins": [
+     { "Id": "0x122", "Text": "", "Connections": [ { "TargetPin": "0x111", "Target": "0x110", "Label": "" } ] }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x130",
+    "TechnicalName": "AGAIN",
+    "Text": "Every subsequent time.",
+    "InputPins": [ { "Id": "0x131", "Text": "" } ],
+    "OutputPins": [ { "Id": "0x132", "Text": "" } ]
+   }
+  },
+
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x300",
+    "TechnicalName": "START2",
+    "Text": "A fork.",
+    "InputPins": [ { "Id": "0x301", "Text": "" } ],
+    "OutputPins": [
+     { "Id": "0x302", "Text": "", "Connections": [
+       { "TargetPin": "0x311", "Target": "0x310", "Label": "" },
+       { "TargetPin": "0x321", "Target": "0x320", "Label": "" }
+     ] }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x310",
+    "TechnicalName": "GOOD_END",
+    "Text": "The harmless option.",
+    "InputPins": [ { "Id": "0x311", "Text": "" } ],
+    "OutputPins": [ { "Id": "0x312", "Text": "" } ]
+   }
+  },
+  {
+   "Type": "Instruction",
+   "Properties": {
+    "Id": "0x320",
+    "TechnicalName": "INS_EVIL",
+    "Expression": "setSeenCounter(getObj(\"MARK\"), 5); resetAllSeenCounters();",
+    "InputPins": [ { "Id": "0x321", "Text": "" } ],
+    "OutputPins": [
+     { "Id": "0x322", "Text": "", "Connections": [ { "TargetPin": "0x331", "Target": "0x330", "Label": "" } ] }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x330",
+    "TechnicalName": "EVIL_END",
+    "Text": "The option that rewrites seen counters.",
+    "InputPins": [ { "Id": "0x331", "Text": "" } ],
+    "OutputPins": [ { "Id": "0x332", "Text": "" } ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x340",
+    "TechnicalName": "MARK",
+    "Text": "A standalone marker node.",
+    "InputPins": [ { "Id": "0x341", "Text": "" } ],
+    "OutputPins": [ { "Id": "0x342", "Text": "" } ]
+   }
+  },
+
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x400",
+    "TechnicalName": "SP_START",
+    "Text": "Character A speaks.",
+    "Speaker": "0x200",
+    "InputPins": [ { "Id": "0x401", "Text": "" } ],
+    "OutputPins": [
+     { "Id": "0x402", "Text": "", "Connections": [
+       { "TargetPin": "0x411", "Target": "0x410", "Label": "" },
+       { "TargetPin": "0x431", "Target": "0x430", "Label": "" }
+     ] }
+    ]
+   }
+  },
+  {
+   "Type": "Hub",
+   "Properties": {
+    "Id": "0x410",
+    "TechnicalName": "SP_HUB",
+    "InputPins": [ { "Id": "0x411", "Text": "" } ],
+    "OutputPins": [
+     { "Id": "0x412", "Text": "", "Connections": [ { "TargetPin": "0x421", "Target": "0x420", "Label": "" } ] }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x420",
+    "TechnicalName": "SP_END",
+    "Text": "After the hub.",
+    "InputPins": [ { "Id": "0x421", "Text": "" } ],
+    "OutputPins": [ { "Id": "0x422", "Text": "" } ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x430",
+    "TechnicalName": "SP_OTHER",
+    "Text": "Character B speaks.",
+    "Speaker": "0x210",
+    "InputPins": [ { "Id": "0x431", "Text": "" } ],
+    "OutputPins": [ { "Id": "0x432", "Text": "" } ]
+   }
+  }
+ ]
+}

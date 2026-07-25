@@ -1,0 +1,176 @@
+{
+ "Objects": [
+
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x10", "TechnicalName": "START_MAIN", "Text": "start main",
+     "InputPins":  [ { "Id": "0x11", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x12", "Text": "", "Connections": [
+        { "TargetPin": "0x21", "Target": "0x20", "Label": "" },
+        { "TargetPin": "0x31", "Target": "0x30", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x20", "TechnicalName": "OPT_HASVALID", "Text": "asks about a node that HAS a valid branch",
+     "InputPins":  [ { "Id": "0x21", "Text": "fallback(getObj(\"HAS_VALID\"))" } ],
+     "OutputPins": [ { "Id": "0x22", "Text": "" } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x30", "TechnicalName": "OPT_NOVALID", "Text": "asks about a node that has NO valid branch",
+     "InputPins":  [ { "Id": "0x31", "Text": "fallback(getObj(\"NO_VALID\"))" } ],
+     "OutputPins": [ { "Id": "0x32", "Text": "" } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x40", "TechnicalName": "HAS_VALID", "Text": "branching point with a valid outgoing branch",
+     "InputPins":  [ { "Id": "0x41", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x42", "Text": "", "Connections": [
+        { "TargetPin": "0x51", "Target": "0x50", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x50", "TechnicalName": "VALID_TARGET", "Text": "ungated target, always valid",
+     "InputPins":  [ { "Id": "0x51", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x52", "Text": "" } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x60", "TechnicalName": "NO_VALID", "Text": "branching point whose only branch is gated shut",
+     "InputPins":  [ { "Id": "0x61", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x62", "Text": "", "Connections": [
+        { "TargetPin": "0x71", "Target": "0x70", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x70", "TechnicalName": "GATED_TARGET", "Text": "gated shut while GS.flag is false",
+     "InputPins":  [ { "Id": "0x71", "Text": "GS.flag == true" } ],
+     "OutputPins": [ { "Id": "0x72", "Text": "" } ]
+    }
+  },
+
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x100", "TechnicalName": "START_SELF", "Text": "self-equivalence branching point",
+     "InputPins":  [ { "Id": "0x101", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x102", "Text": "", "Connections": [
+        { "TargetPin": "0x111", "Target": "0x110", "Label": "" },
+        { "TargetPin": "0x121", "Target": "0x120", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x110", "TechnicalName": "OPT_SELF_GATED", "Text": "ordinary gated branch",
+     "InputPins":  [ { "Id": "0x111", "Text": "GS.flag == true" } ],
+     "OutputPins": [ { "Id": "0x112", "Text": "" } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x120", "TechnicalName": "OPT_SELF_FB", "Text": "fallback referencing its own branching point",
+     "InputPins":  [ { "Id": "0x121", "Text": "fallback(getObj(\"START_SELF\"))" } ],
+     "OutputPins": [ { "Id": "0x122", "Text": "" } ]
+    }
+  },
+
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x200", "TechnicalName": "START_CYCLE", "Text": "entry into the fallback(ref) cycle",
+     "InputPins":  [ { "Id": "0x201", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x202", "Text": "", "Connections": [
+        { "TargetPin": "0x211", "Target": "0x210", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x210", "TechnicalName": "OPT_CYC", "Text": "fallback(CYC_A) kicks off the cycle",
+     "InputPins":  [ { "Id": "0x211", "Text": "fallback(getObj(\"CYC_A\"))" } ],
+     "OutputPins": [ { "Id": "0x212", "Text": "" } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x230", "TechnicalName": "CYC_A", "Text": "node A; its only branch references B",
+     "InputPins":  [ { "Id": "0x231", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x232", "Text": "", "Connections": [
+        { "TargetPin": "0x241", "Target": "0x240", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x240", "TechnicalName": "CYC_A_OPT", "Text": "A's branch is gated by fallback(CYC_B)",
+     "InputPins":  [ { "Id": "0x241", "Text": "fallback(getObj(\"CYC_B\"))" } ],
+     "OutputPins": [ { "Id": "0x242", "Text": "" } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x250", "TechnicalName": "CYC_B", "Text": "node B; its only branch references A",
+     "InputPins":  [ { "Id": "0x251", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x252", "Text": "", "Connections": [
+        { "TargetPin": "0x261", "Target": "0x260", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x260", "TechnicalName": "CYC_B_OPT", "Text": "B's branch is gated by fallback(CYC_A)",
+     "InputPins":  [ { "Id": "0x261", "Text": "fallback(getObj(\"CYC_A\"))" } ],
+     "OutputPins": [ { "Id": "0x262", "Text": "" } ]
+    }
+  },
+
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x300", "TechnicalName": "START_SE", "Text": "side-effect-freedom branching point",
+     "InputPins":  [ { "Id": "0x301", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x302", "Text": "", "Connections": [
+        { "TargetPin": "0x311", "Target": "0x310", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x310", "TechnicalName": "OPT_SE", "Text": "fallback(SE_TARGET); SE_TARGET has side effects but no valid branch",
+     "InputPins":  [ { "Id": "0x311", "Text": "fallback(getObj(\"SE_TARGET\"))" } ],
+     "OutputPins": [ { "Id": "0x312", "Text": "" } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x330", "TechnicalName": "SE_TARGET", "Text": "re-explored node; its exit pin writes vars and a seen counter",
+     "InputPins":  [ { "Id": "0x331", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x332", "Text": "GS.n = 99; setSeenCounter(getObj(\"SE_MARK\"), 42);", "Connections": [
+        { "TargetPin": "0x341", "Target": "0x340", "Label": "" }
+     ] } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x340", "TechnicalName": "SE_GATE", "Text": "gated shut so SE_TARGET has no valid branch",
+     "InputPins":  [ { "Id": "0x341", "Text": "GS.flag == true" } ],
+     "OutputPins": [ { "Id": "0x342", "Text": "" } ]
+    }
+  },
+  { "Type": "DialogueFragment",
+    "Properties": {
+     "Id": "0x350", "TechnicalName": "SE_MARK", "Text": "standalone marker whose seen counter must stay 0",
+     "InputPins":  [ { "Id": "0x351", "Text": "" } ],
+     "OutputPins": [ { "Id": "0x352", "Text": "" } ]
+    }
+  }
+
+ ]
+}

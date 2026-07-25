@@ -1,0 +1,17 @@
+{"Objects":[
+ {"Type":"DialogueFragment","Properties":{"Id":"0x10","TechnicalName":"START","Text":"start",
+   "InputPins":[{"Id":"0x11","Text":""}],
+   "OutputPins":[{"Id":"0x12","Text":"","Connections":[
+     {"TargetPin":"0x21","Target":"0x20","Label":""},
+     {"TargetPin":"0x31","Target":"0x30","Label":""},
+     {"TargetPin":"0x41","Target":"0x40","Label":""}]}]}},
+ {"Type":"DialogueFragment","Properties":{"Id":"0x20","TechnicalName":"RIGHT","Text":"right",
+   "Position":{"x":300.0,"y":50.0},
+   "InputPins":[{"Id":"0x21","Text":""}],"OutputPins":[{"Id":"0x22","Text":""}]}},
+ {"Type":"DialogueFragment","Properties":{"Id":"0x30","TechnicalName":"LEFT","Text":"left",
+   "Position":{"x":100.0,"y":90.0},
+   "InputPins":[{"Id":"0x31","Text":""}],"OutputPins":[{"Id":"0x32","Text":""}]}},
+ {"Type":"DialogueFragment","Properties":{"Id":"0x40","TechnicalName":"MIDDLE","Text":"middle",
+   "Position":{"x":200.0,"y":10.0},
+   "InputPins":[{"Id":"0x41","Text":""}],"OutputPins":[{"Id":"0x42","Text":""}]}}
+]}

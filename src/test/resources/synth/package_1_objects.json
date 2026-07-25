@@ -1,0 +1,387 @@
+{
+ "Objects": [
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x10",
+    "TechnicalName": "START_A",
+    "Text": "start A",
+    "InputPins": [
+     {
+      "Id": "0x11",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x12",
+      "Text": "",
+      "Connections": [
+       {
+        "TargetPin": "0x21",
+        "Target": "0x20",
+        "Label": ""
+       },
+       {
+        "TargetPin": "0x31",
+        "Target": "0x30",
+        "Label": ""
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "Type": "Instruction",
+   "Properties": {
+    "Id": "0x20",
+    "TechnicalName": "INS_SETS_FLAG",
+    "Expression": "GS.flag = true;",
+    "InputPins": [
+     {
+      "Id": "0x21",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x22",
+      "Text": "",
+      "Connections": [
+       {
+        "TargetPin": "0x41",
+        "Target": "0x40",
+        "Label": ""
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x30",
+    "TechnicalName": "SHOULD_BE_HIDDEN",
+    "Text": "only if flag already true",
+    "InputPins": [
+     {
+      "Id": "0x31",
+      "Text": "GS.flag == true"
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x32",
+      "Text": ""
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x40",
+    "TechnicalName": "AFTER_INSTR",
+    "Text": "after instr",
+    "InputPins": [
+     {
+      "Id": "0x41",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x42",
+      "Text": ""
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x50",
+    "TechnicalName": "START_B",
+    "Text": "start B",
+    "InputPins": [
+     {
+      "Id": "0x51",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x52",
+      "Text": "",
+      "Connections": [
+       {
+        "TargetPin": "0x61",
+        "Target": "0x60",
+        "Label": ""
+       },
+       {
+        "TargetPin": "0x71",
+        "Target": "0x70",
+        "Label": ""
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "Type": "Condition",
+   "Properties": {
+    "Id": "0x60",
+    "TechnicalName": "CND_L",
+    "Expression": "true",
+    "InputPins": [
+     {
+      "Id": "0x61",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x62",
+      "Text": "",
+      "Connections": [
+       {
+        "TargetPin": "0x81",
+        "Target": "0x80",
+        "Label": ""
+       }
+      ]
+     },
+     {
+      "Id": "0x63",
+      "Text": ""
+     }
+    ]
+   }
+  },
+  {
+   "Type": "Condition",
+   "Properties": {
+    "Id": "0x70",
+    "TechnicalName": "CND_R",
+    "Expression": "true",
+    "InputPins": [
+     {
+      "Id": "0x71",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x72",
+      "Text": "",
+      "Connections": [
+       {
+        "TargetPin": "0x81",
+        "Target": "0x80",
+        "Label": ""
+       }
+      ]
+     },
+     {
+      "Id": "0x73",
+      "Text": ""
+     }
+    ]
+   }
+  },
+  {
+   "Type": "Hub",
+   "Properties": {
+    "Id": "0x80",
+    "TechnicalName": "HUB_MID",
+    "InputPins": [
+     {
+      "Id": "0x81",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x82",
+      "Text": "",
+      "Connections": [
+       {
+        "TargetPin": "0x91",
+        "Target": "0x90",
+        "Label": ""
+       },
+       {
+        "TargetPin": "0xa1",
+        "Target": "0xa0",
+        "Label": ""
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x90",
+    "TechnicalName": "END_1",
+    "Text": "end1",
+    "InputPins": [
+     {
+      "Id": "0x91",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0x92",
+      "Text": ""
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0xa0",
+    "TechnicalName": "END_2",
+    "Text": "end2",
+    "InputPins": [
+     {
+      "Id": "0xa1",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0xa2",
+      "Text": ""
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0xb0",
+    "TechnicalName": "START_C",
+    "Text": "start C",
+    "InputPins": [
+     {
+      "Id": "0xb1",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0xb2",
+      "Text": "",
+      "Connections": [
+       {
+        "TargetPin": "0xc1",
+        "Target": "0xc0",
+        "Label": ""
+       },
+       {
+        "TargetPin": "0xd1",
+        "Target": "0xd0",
+        "Label": ""
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0xc0",
+    "TechnicalName": "OPT_GATED",
+    "Text": "gated",
+    "InputPins": [
+     {
+      "Id": "0xc1",
+      "Text": "GS.flag == true"
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0xc2",
+      "Text": ""
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0xd0",
+    "TechnicalName": "OPT_FALLBACK",
+    "Text": "fallback opt",
+    "InputPins": [
+     {
+      "Id": "0xd1",
+      "Text": "fallback()"
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0xd2",
+      "Text": ""
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0xe0",
+    "TechnicalName": "START_D",
+    "Text": "start D",
+    "InputPins": [
+     {
+      "Id": "0xe1",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0xe2",
+      "Text": "GS.n += 1;",
+      "Connections": [
+       {
+        "TargetPin": "0xf1",
+        "Target": "0xf0",
+        "Label": ""
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0xf0",
+    "TechnicalName": "END_D",
+    "Text": "end D",
+    "InputPins": [
+     {
+      "Id": "0xf1",
+      "Text": ""
+     }
+    ],
+    "OutputPins": [
+     {
+      "Id": "0xf2",
+      "Text": ""
+     }
+    ]
+   }
+  }
+ ]
+}

@@ -1,0 +1,15 @@
+{"Objects":[
+ {"Type":"Entity","Properties":{"Id":"0x200","TechnicalName":"CHR_A","DisplayName":"Character A"},
+  "Template":{"Stats":{"Morale":10,"Name":"base"}}},
+ {"Type":"Hub","Properties":{"Id":"0x100","TechnicalName":"HUB","DisplayName":"Hub",
+  "InputPins":[{"Id":"0x101","Text":""}],
+  "OutputPins":[
+   {"Id":"0x102","Text":"setProp(getObj(\"CHR_A\"), \"Stats.Morale\", 100)",
+    "Connections":[{"TargetPin":"0x121","Target":"0x120","Label":"A"}]},
+   {"Id":"0x103","Text":"setProp(getObj(\"CHR_A\"), \"Stats.Morale\", 200)",
+    "Connections":[{"TargetPin":"0x131","Target":"0x130","Label":"B"}]}]}},
+ {"Type":"DialogueFragment","Properties":{"Id":"0x120","TechnicalName":"FRAG_A","Text":"Branch A",
+  "InputPins":[{"Id":"0x121","Text":""}],"OutputPins":[{"Id":"0x122","Text":"","Connections":[]}]}},
+ {"Type":"DialogueFragment","Properties":{"Id":"0x130","TechnicalName":"FRAG_B","Text":"Branch B",
+  "InputPins":[{"Id":"0x131","Text":""}],"OutputPins":[{"Id":"0x132","Text":"","Connections":[]}]}}
+]}
