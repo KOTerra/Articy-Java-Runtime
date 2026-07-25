@@ -25,6 +25,10 @@ public class Branch {
     private final FlowObject targetNode;
     private final List<PathItem> path;
 
+    private boolean valid = true;
+    private int index = -1;
+    private boolean fallback = false;
+
     public Branch(FlowObject targetNode, List<PathItem> path) {
         this.targetNode = targetNode;
         this.path = new ArrayList<>(path);
@@ -36,5 +40,29 @@ public class Branch {
 
     public List<PathItem> getPath() {
         return path;
+    }
+
+    public boolean isValid() {
+        return valid;
+    }
+
+    public void setValid(boolean v) {
+        this.valid = v;
+    }
+
+    public int getIndex() {
+        return index;
+    }
+
+    public void setIndex(int i) {
+        this.index = i;
+    }
+
+    public boolean isFallback() {
+        return fallback;
+    }
+
+    public void setFallback(boolean f) {
+        this.fallback = f;
     }
 }
