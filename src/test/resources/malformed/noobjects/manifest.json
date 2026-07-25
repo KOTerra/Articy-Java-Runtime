@@ -1,0 +1,4 @@
+{"Packages":[
+  {"Files":{"Objects":{"FileName":"package_bad.json"}}},
+  {"Files":{"Objects":{"FileName":"package_good.json"}}}],
+ "GlobalVariables":{"FileName":"global_variables.json"}}

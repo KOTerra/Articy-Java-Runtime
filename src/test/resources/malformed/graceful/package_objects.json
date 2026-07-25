@@ -1,0 +1,37 @@
+{
+ "Objects": [
+  {
+   "Type": "Entity",
+   "Properties": { "Id": "0x200", "TechnicalName": "CHR_A", "DisplayName": "Character A" }
+  },
+  {
+   "Type": "Entity",
+   "Properties": { "Id": "0x200", "TechnicalName": "CHR_A_DUP", "DisplayName": "Duplicate id" }
+  },
+  {
+   "Type": "BogusUnknownType",
+   "Properties": { "Id": "0x500", "TechnicalName": "UNKNOWN_TYPE" }
+  },
+  {
+   "Type": "Jump",
+   "Properties": { "Id": "0x600", "TechnicalName": "DEAD_JUMP", "Target": "0x0", "TargetPin": "0x0" }
+  },
+  {
+   "Type": "DialogueFragment",
+   "Properties": {
+    "Id": "0x100",
+    "TechnicalName": "ROOM",
+    "Text": "You enter the room.",
+    "ShortId": 999999999999,
+    "InputPins": [ { "Id": "0x101", "Text": "" } ],
+    "OutputPins": [
+     { "Id": "0x102", "Text": "", "Connections": [ { "TargetPin": "0xDEAD", "Target": "0xBEEF", "Label": "" } ] }
+    ]
+   }
+  },
+  {
+   "Type": "Entity",
+   "Properties": { "Id": "0x210", "TechnicalName": "CHR_B", "DisplayName": "Character B" }
+  }
+ ]
+}

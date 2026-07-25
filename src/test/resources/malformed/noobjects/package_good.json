@@ -1,0 +1,12 @@
+{
+ "Objects": [
+  {
+   "Type": "Entity",
+   "Properties": { "Id": "0x200", "TechnicalName": "CHR_A", "DisplayName": "Character A" }
+  },
+  {
+   "Type": "Entity",
+   "Properties": { "Id": "0x210", "TechnicalName": "CHR_B", "DisplayName": "Character B" }
+  }
+ ]
+}

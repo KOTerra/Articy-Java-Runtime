@@ -1,0 +1,4 @@
+{"GlobalVariables":[{"Namespace":"GS","Variables":[
+ {"Variable":"n","Type":"Integer","Value":"notanumber"},
+ {"Variable":"m","Type":"Integer","Value":"7"},
+ {"Variable":"flag","Type":"Boolean","Value":"True"}]}]}
