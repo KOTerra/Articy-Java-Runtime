@@ -3,12 +3,10 @@ package com.articy.runtime.logic;
 import com.articy.runtime.core.ArticyDatabase;
 import com.articy.runtime.core.SeenCounterStore;
 
-import org.apache.commons.jexl3.*;
-import org.apache.commons.jexl3.introspection.JexlPermissions;
-
 import java.util.AbstractMap;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
@@ -17,19 +15,23 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Evaluates Articy Expresso scripts (conditions and instructions) on top of JEXL.
+ * Evaluates Articy Expresso scripts (conditions and instructions).
  *
  * <p>Responsibilities:
  * <ul>
  *   <li>Literal- and comment-aware preprocessing (see {@link ScriptTokenizer}) so string literals
  *       and comments are never rewritten, and namespace-aware {@code ++}/{@code --} on dotted
  *       variable paths ({@code Namespace.Variable}).</li>
- *   <li>The full Expresso built-in library via {@link ExpressoBuiltins}, resolved as a real JEXL
- *       namespace functor rather than textual substitution.</li>
+ *   <li>The full Expresso built-in library via {@link ExpressoBuiltins}, resolved through the
+ *       evaluation context's default namespace rather than textual substitution.</li>
  *   <li>Crash isolation: neither {@link #evaluateCondition} nor {@link #executeInstruction} ever
  *       throws for a malformed or failing script.</li>
  *   <li>Type-safe writes back to {@link ArticyVariableManager} via a validating context map.</li>
  * </ul>
+ *
+ * <p>Scripts are parsed by {@link ExpressoScript}, a small purpose-built interpreter. It replaced
+ * Apache JEXL so the runtime can be ahead-of-time compiled for console and Xbox/UWP targets, whose
+ * class libraries lack the reflection, method handles and bean introspection JEXL requires.
  */
 public class ExpressoEngine {
 
@@ -70,7 +72,23 @@ public class ExpressoEngine {
     private static final Pattern CALL_ARGS =
             Pattern.compile("(?<![a-zA-Z0-9_.])(" + IDENTIFIER + ")\\s*\\(");
 
-    private final JexlEngine jexl;
+    /**
+     * Compiled-script cache, replacing {@code JexlBuilder.cache(512)}. Flow evaluation re-runs the
+     * same handful of condition scripts constantly, so caching avoids re-parsing them every frame.
+     * Access is synchronized because a host may evaluate from more than one thread.
+     */
+    private final Map<String, ExpressoScript> scriptCache =
+            new LinkedHashMap<String, ExpressoScript>(64, 0.75f, true) {
+                private static final long serialVersionUID = 1L;
+
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, ExpressoScript> eldest) {
+                    return size() > SCRIPT_CACHE_SIZE;
+                }
+            };
+
+    private static final int SCRIPT_CACHE_SIZE = 512;
+
     private final IScriptMethodProvider defaultProvider;
     private ArticyDatabase database;
     private SeenCounterStore seenCounters;
@@ -84,12 +102,24 @@ public class ExpressoEngine {
     public ExpressoEngine(IScriptMethodProvider provider, ArticyDatabase database) {
         this.defaultProvider = provider;
         this.database = database;
-        this.jexl = new JexlBuilder()
-                .cache(512)
-                .strict(true)
-                .silent(false)
-                .permissions(JexlPermissions.UNRESTRICTED)
-                .create();
+    }
+
+    /** Parses {@code script}, reusing a previously compiled instance when possible. */
+    private ExpressoScript compile(String script) {
+        String source = preprocess(script);
+        synchronized (scriptCache) {
+            ExpressoScript cached = scriptCache.get(source);
+            if (cached != null) {
+                return cached;
+            }
+        }
+        // Compiled outside the lock: parsing is pure, so a duplicate compile under contention is
+        // wasteful but harmless, whereas holding the lock would serialise every evaluation.
+        ExpressoScript compiled = ExpressoScript.compile(source);
+        synchronized (scriptCache) {
+            scriptCache.put(source, compiled);
+        }
+        return compiled;
     }
 
     public void setDatabase(ArticyDatabase db) {
@@ -135,8 +165,8 @@ public class ExpressoEngine {
             if (provider != null) {
                 provider.setVariableContext(vars);
             }
-            JexlScript s = jexl.createScript(preprocess(script));
-            JexlContext context = createContext(vars, provider, ctx);
+            ExpressoScript s = compile(script);
+            ExpressoContext context = createContext(vars, provider, ctx);
             Object result = s.execute(context);
             if (result instanceof Boolean) {
                 return (Boolean) result;
@@ -166,8 +196,8 @@ public class ExpressoEngine {
             if (provider != null) {
                 provider.setVariableContext(vars);
             }
-            JexlScript s = jexl.createScript(preprocess(script));
-            JexlContext context = createContext(vars, provider, ctx);
+            ExpressoScript s = compile(script);
+            ExpressoContext context = createContext(vars, provider, ctx);
             s.execute(context);
         } catch (Throwable t) {
             log("Instruction failed, ignored: \"" + oneLine(script) + "\" → " + t);
@@ -287,22 +317,15 @@ public class ExpressoEngine {
 
     // --- context ---
 
-    private JexlContext createContext(ArticyVariableManager vars,
-                                      final IScriptMethodProvider provider, ScriptContext ctx) {
+    private ExpressoContext createContext(ArticyVariableManager vars,
+                                          final IScriptMethodProvider provider, ScriptContext ctx) {
         final ExpressoBuiltins functor = new ExpressoBuiltins(
                 vars, provider, ctx, database, resolveSeenCounters(ctx), random);
 
-        class ArticyContext extends MapContext implements JexlContext.NamespaceResolver {
-            @Override
-            public Object resolveNamespace(String name) {
-                if (name == null || "articy".equals(name)) {
-                    return functor;
-                }
-                return null;
-            }
-        }
-
-        ArticyContext context = new ArticyContext();
+        // The functor is the default namespace, so bare built-in calls resolve to it; it is also
+        // bound as "articy" so the rewritten articy.invokeCustomMethod(...) form reaches the same
+        // object.
+        ExpressoContext context = new ExpressoContext(functor);
         if (vars != null) {
             for (Map.Entry<String, Map<String, Object>> entry : vars.getVariableSets().entrySet()) {
                 context.set(entry.getKey(),

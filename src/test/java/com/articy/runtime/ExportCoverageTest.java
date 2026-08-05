@@ -29,8 +29,41 @@ public class ExportCoverageTest {
     private static final String MANIC = "exports/Articy-ManicManfred-Export-json";
     private static final String DRACULA = "exports/Articy-Dracula-Export-json";
     private static final String TEST_PROJECT = "exports/Articy-Test-Project-json";
-    private static final String STRAFE =
-            "/Users/mihaistoica/REPOSITORIES/Strafe-Overdead/StrafeOverdead/assets/articy/Strafe-Overdead-test";
+
+    /**
+     * The Strafe-Overdead export lives outside this repository, so its location is resolved at
+     * runtime instead of being hard-coded to one developer's machine. Set {@code -Dstrafe.export=...}
+     * or the {@code STRAFE_EXPORT} environment variable to point at it; otherwise a few conventional
+     * checkout locations are probed. Tests that need it are skipped when it cannot be found.
+     */
+    private static final String STRAFE = resolveStrafeExport();
+
+    private static String resolveStrafeExport() {
+        String configured = System.getProperty("strafe.export", System.getenv("STRAFE_EXPORT"));
+        if (configured != null && !configured.isEmpty()) {
+            return configured;
+        }
+        String suffix = "/StrafeOverdead/assets/articy/Strafe-Overdead-test";
+        String[] roots = {
+            "../Strafe-Overdead",
+            "../../Strafe-Overdead",
+            System.getProperty("user.home") + "/REPOSITORIES/Strafe-Overdead",
+            "C:/Strafe-Overdead",
+        };
+        for (String root : roots) {
+            String candidate = root + suffix;
+            if (new java.io.File(candidate, "manifest.json").isFile()) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    /** Skips the calling test when the external Strafe-Overdead export is not available. */
+    private static void requireStrafeExport() {
+        org.junit.jupiter.api.Assumptions.assumeTrue(STRAFE != null,
+                "Strafe-Overdead export not found; set -Dstrafe.export=<dir> to run this test");
+    }
 
     /** Holds a loaded database + its variable manager. */
     private static final class Loaded {
@@ -156,6 +189,7 @@ public class ExportCoverageTest {
 
     @Test
     public void spatialDataDegradesGracefullyWhenAbsent() throws Exception {
+        requireStrafeExport();
         // Strafe carries no location objects at all — loading must not throw and there are no zones.
         ArticyDatabase db = load(STRAFE).db;
         assertTrue(db.getObjectsOfType(Zone.class).isEmpty());
@@ -216,6 +250,7 @@ public class ExportCoverageTest {
 
     @Test
     public void modernScriptMethodParametersAreParsed() throws Exception {
+        requireStrafeExport();
         ArticyDatabase db = load(STRAFE).db;
 
         ScriptMethodDef spawn = db.getScriptMethod("spawnNPC");

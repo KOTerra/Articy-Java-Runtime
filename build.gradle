@@ -11,18 +11,15 @@ repositories {
 }
 
 dependencies {
-    // JSON Parsing
-    implementation 'com.fasterxml.jackson.core:jackson-core:2.15.2'
-    implementation 'com.fasterxml.jackson.core:jackson-databind:2.15.2'
-    implementation 'com.fasterxml.jackson.core:jackson-annotations:2.15.2'
+    // No runtime dependencies. JSON parsing (com.articy.runtime.json) and Expresso evaluation
+    // (com.articy.runtime.logic.ExpressoScript) are implemented in-tree so the runtime can be
+    // ahead-of-time compiled for console and Xbox/UWP targets, whose stripped-down class libraries
+    // cannot support Jackson databind or Apache JEXL.
 
-    // Scripting Logic
-    implementation 'org.apache.commons:commons-jexl3:3.3'
-
-    // Utilities
-    implementation 'org.apache.commons:commons-lang3:3.12.0'
-
-    // Testing
+    // Testing. Jackson is test-only: a couple of test fixtures still use it to build expected JSON.
+    testImplementation 'com.fasterxml.jackson.core:jackson-core:2.15.2'
+    testImplementation 'com.fasterxml.jackson.core:jackson-databind:2.15.2'
+    testImplementation 'com.fasterxml.jackson.core:jackson-annotations:2.15.2'
     testImplementation platform('org.junit:junit-bom:5.9.1')
     testImplementation 'org.junit.jupiter:junit-jupiter'
 }

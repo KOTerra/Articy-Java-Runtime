@@ -1,10 +1,11 @@
 package com.articy.runtime.core;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.articy.runtime.json.JsonMapper;
+import com.articy.runtime.json.JsonNode;
 import java.io.File;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,17 +19,24 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public class LocalizationManager {
     /**
-     * Shared ObjectMapper instance. Jackson ObjectMapper is thread-safe after construction,
-     * so it is safe to share across all loadFromStream calls.
+     * Shared JSON reader. {@link JsonMapper} holds no mutable state, so it is safe to share
+     * across all loadFromStream calls.
      */
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final JsonMapper MAPPER = new JsonMapper();
 
     /** key -> (language -> text) */
     private final Map<String, Map<String, String>> localizations = new ConcurrentHashMap<>();
     /** key -> (language -> voice-over asset id) */
     private final Map<String, Map<String, String>> voAssets = new ConcurrentHashMap<>();
-    /** Languages declared by the manifest (may differ from what the loc files actually contain). */
-    private final Set<String> declaredLanguages = ConcurrentHashMap.newKeySet();
+    /**
+     * Languages declared by the manifest (may differ from what the loc files actually contain).
+     *
+     * <p>Built from {@code Collections.newSetFromMap} rather than {@code ConcurrentHashMap.newKeySet},
+     * which the Clearwing runtime used by the console/UWP backend does not implement. Both produce a
+     * concurrent set backed by the same map; only the factory differs.
+     */
+    private final Set<String> declaredLanguages =
+            Collections.newSetFromMap(new ConcurrentHashMap<String, Boolean>());
 
     private volatile String currentLanguage = "en";
     private volatile String fallbackLanguage = "en";

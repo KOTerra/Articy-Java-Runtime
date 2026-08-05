@@ -1,12 +1,12 @@
 package com.articy.runtime.logic;
 
+import com.articy.runtime.util.ArticyLog;
+
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 
 /**
  * Manages the global variables of an Articy project.
@@ -51,7 +51,7 @@ public class ArticyVariableManager {
     private final boolean isShadowState;
     private boolean isDirty = false;
 
-    private static final Logger LOG = Logger.getLogger(ArticyVariableManager.class.getName());
+    private static final ArticyLog LOG = ArticyLog.of(ArticyVariableManager.class);
 
     /**
      * Global change listeners — notified for any variable write. {@link CopyOnWriteArrayList}
@@ -316,7 +316,7 @@ public class ArticyVariableManager {
         try {
             listener.onVariableChanged(set, var, oldValue, newValue);
         } catch (RuntimeException e) {
-            LOG.log(Level.WARNING, "[ArticyRuntime] Variable change listener threw for "
+            LOG.warning("[ArticyRuntime] Variable change listener threw for "
                     + set + "." + var + " — ignoring.", e);
         }
     }
@@ -373,7 +373,7 @@ public class ArticyVariableManager {
                 try {
                     listener.onStateRestored(this);
                 } catch (RuntimeException e) {
-                    LOG.log(Level.WARNING,
+                    LOG.warning(
                             "[ArticyRuntime] Variable change listener threw during state restore "
                                     + "— ignoring.", e);
                 }
