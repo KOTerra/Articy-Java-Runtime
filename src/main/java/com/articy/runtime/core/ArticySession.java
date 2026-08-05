@@ -55,7 +55,16 @@ public class ArticySession {
             }
         });
         if (files != null) {
-            Arrays.sort(files);
+            // java.io.File is Comparable on a full JVM, but not in the stripped class library used
+            // by the Clearwing/SwitchGDX console and UWP/Xbox builds -- there File.compareTo exists
+            // as (File)I without the Comparable interface, so Arrays.sort(Object[]), which casts
+            // every element to Comparable, dies with ClassCastException. Sorting by name is
+            // portable and gives the same deterministic order within a single directory.
+            Arrays.sort(files, new java.util.Comparator<File>() {
+                public int compare(File a, File b) {
+                    return a.getName().compareTo(b.getName());
+                }
+            });
             for (File f : files) {
                 s.localizationManager.loadFromFile(f);
             }

@@ -5,9 +5,9 @@ import com.articy.runtime.logic.ExpressoEngine;
 import com.articy.runtime.logic.IScriptMethodProvider;
 import com.articy.runtime.logic.ScriptContext;
 import com.articy.runtime.model.*;
+import com.articy.runtime.util.ArticyLog;
 
 import java.util.*;
-import java.util.logging.Logger;
 
 /**
  * Manages the traversal of the Articy flow (dialogues, stories, etc.).
@@ -57,7 +57,7 @@ public class ArticyFlowPlayer {
      */
     public static final int DEFAULT_BRANCH_LIMIT = 256;
 
-    private static final Logger LOG = Logger.getLogger(ArticyFlowPlayer.class.getName());
+    private static final ArticyLog LOG = ArticyLog.of(ArticyFlowPlayer.class);
 
     private final ArticyDatabase database;
     private final ExpressoEngine engine;

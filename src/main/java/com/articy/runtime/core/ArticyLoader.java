@@ -2,8 +2,9 @@ package com.articy.runtime.core;
 
 import com.articy.runtime.logic.ArticyVariableManager;
 import com.articy.runtime.model.*;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import com.articy.runtime.json.JsonMapper;
+import com.articy.runtime.json.JsonNode;
+import com.articy.runtime.util.ArticyLog;
 
 import java.io.File;
 import java.io.IOException;
@@ -11,8 +12,6 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.logging.Level;
-import java.util.logging.Logger;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -28,11 +27,11 @@ import java.util.zip.ZipFile;
  * remainder of the package still loads, so one corrupt object cannot abort an entire narrative.
  */
 public class ArticyLoader {
-    private static final Logger LOG = Logger.getLogger(ArticyLoader.class.getName());
+    private static final ArticyLog LOG = ArticyLog.of(ArticyLoader.class);
 
     private final ArticyDatabase database;
     private final ArticyVariableManager variableManager;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final JsonMapper mapper = new JsonMapper();
 
     private LocalizationManager localizationManager;
 
@@ -512,7 +511,7 @@ public class ArticyLoader {
             try {
                 parseObject(objNode);
             } catch (RuntimeException e) {
-                LOG.log(Level.WARNING,
+                LOG.warning(
                         "[ArticyRuntime] Skipping malformed object — parse failed.", e);
             }
         }
@@ -799,42 +798,7 @@ public class ArticyLoader {
 
     /** Converts a JSON scalar/container into a plain Java value for feature storage. */
     private Object jsonToJava(JsonNode node) {
-        if (node == null || node.isNull()) {
-            return null;
-        }
-        if (node.isBoolean()) {
-            return node.booleanValue();
-        }
-        if (node.isTextual()) {
-            return node.textValue();
-        }
-        if (node.isNumber()) {
-            if (node.isIntegralNumber()) {
-                long l = node.longValue();
-                if (l >= Integer.MIN_VALUE && l <= Integer.MAX_VALUE) {
-                    return (int) l;
-                }
-                return l;
-            }
-            return node.doubleValue();
-        }
-        if (node.isArray()) {
-            List<Object> list = new ArrayList<>();
-            for (JsonNode item : node) {
-                list.add(jsonToJava(item));
-            }
-            return list;
-        }
-        if (node.isObject()) {
-            Map<String, Object> map = new java.util.LinkedHashMap<>();
-            java.util.Iterator<Map.Entry<String, JsonNode>> it = node.fields();
-            while (it.hasNext()) {
-                Map.Entry<String, JsonNode> e = it.next();
-                map.put(e.getKey(), jsonToJava(e.getValue()));
-            }
-            return map;
-        }
-        return node.asText();
+        return node == null ? null : node.asJavaValue();
     }
 
     /**

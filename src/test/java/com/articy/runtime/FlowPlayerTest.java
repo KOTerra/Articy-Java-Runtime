@@ -3,6 +3,7 @@ package com.articy.runtime;
 import com.articy.runtime.core.*;
 import com.articy.runtime.logic.*;
 import com.articy.runtime.model.*;
+import com.articy.runtime.util.ArticyLog;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -10,10 +11,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
-import java.util.logging.Handler;
-import java.util.logging.Level;
-import java.util.logging.LogRecord;
-import java.util.logging.Logger;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -212,20 +209,16 @@ public class FlowPlayerTest {
         ArticyFlowPlayer p = player(l, r);
         p.setExploreLimit(1); // too shallow to reach END through the hub chain
 
-        Logger log = Logger.getLogger(ArticyFlowPlayer.class.getName());
         final List<String> warnings = new ArrayList<>();
-        Handler h = new Handler() {
-            @Override public void publish(LogRecord rec) {
-                if (rec.getLevel() == Level.WARNING) warnings.add(rec.getMessage());
+        ArticyLog.setSink(new ArticyLog.Sink() {
+            @Override public void log(String level, String source, String message, Throwable error) {
+                if ("WARNING".equals(level)) warnings.add(message);
             }
-            @Override public void flush() {}
-            @Override public void close() {}
-        };
-        log.addHandler(h);
+        });
         try {
             p.startOn(0x10L);
         } finally {
-            log.removeHandler(h);
+            ArticyLog.setSink(null);
         }
 
         assertFalse(names(r.branches).contains("END"), "ExploreLimit should have cut the descent short");

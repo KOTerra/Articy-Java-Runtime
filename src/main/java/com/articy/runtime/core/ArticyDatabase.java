@@ -523,8 +523,42 @@ public class ArticyDatabase {
             return 0L;
         }
         if (hexId.startsWith("0x") || hexId.startsWith("0X")) {
-            return Long.parseUnsignedLong(hexId.substring(2), 16);
+            return parseUnsignedHex(hexId, 2);
         }
-        return Long.parseUnsignedLong(hexId, 16);
+        return parseUnsignedHex(hexId, 0);
+    }
+
+    /**
+     * Parses an unsigned 16-digit hexadecimal id.
+     *
+     * <p>Hand-rolled rather than delegating to {@code Long.parseUnsignedLong}, which the Clearwing
+     * runtime used by the console/UWP backend does not provide. Articy ids set the top bit
+     * (they look like {@code 0x8...}), so a signed parse would overflow; accumulating nibbles into
+     * a long reproduces the unsigned wraparound exactly.
+     */
+    private static long parseUnsignedHex(String text, int from) {
+        int length = text.length();
+        if (from >= length) {
+            throw new NumberFormatException("Empty hexadecimal id: \"" + text + "\"");
+        }
+        if (length - from > 16) {
+            throw new NumberFormatException("Hexadecimal id exceeds 64 bits: \"" + text + "\"");
+        }
+        long value = 0L;
+        for (int i = from; i < length; i++) {
+            char c = text.charAt(i);
+            int digit;
+            if (c >= '0' && c <= '9') {
+                digit = c - '0';
+            } else if (c >= 'a' && c <= 'f') {
+                digit = c - 'a' + 10;
+            } else if (c >= 'A' && c <= 'F') {
+                digit = c - 'A' + 10;
+            } else {
+                throw new NumberFormatException("Invalid hexadecimal id: \"" + text + "\"");
+            }
+            value = (value << 4) | digit;
+        }
+        return value;
     }
 }
