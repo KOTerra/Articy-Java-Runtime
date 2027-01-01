@@ -45,13 +45,13 @@ public interface IScriptMethodProvider {
      * forecasting. When {@code true}, implementations <em>must</em> suppress all real-world
      * side effects (audio, UI changes, achievement unlocks, etc.).
      *
-     * <p><strong>Warning:</strong> the default implementation always returns {@code false},
-     * meaning side effects will fire during forecasting if this method is not overridden.
-     * Always override this method by delegating to the context supplied by
-     * {@link #setVariableContext}: {@code return context != null && context.isInShadowState();}
+     * <p>The default implementation delegates to
+     * {@link ExpressoEngine#isCurrentThreadInShadowState()}, which tracks the active variable
+     * context on a thread-local stack during every script evaluation. Implementations may still
+     * override this method if they maintain their own context tracking.
      */
     default boolean isShadowState() {
-        return false;
+        return ExpressoEngine.isCurrentThreadInShadowState();
     }
 
     /**

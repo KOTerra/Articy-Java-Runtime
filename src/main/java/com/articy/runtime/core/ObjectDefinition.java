@@ -142,14 +142,76 @@ public class ObjectDefinition {
         }
     }
 
+    /**
+     * Records a feature-qualified property's declared type (stored under both
+     * {@code featureName.property} and, if not already registered, the bare {@code property} name
+     * for backward-compatible lookups).
+     */
+    public void addPropertyType(String featureName, String property, String type, String itemType) {
+        if (property == null) {
+            return;
+        }
+        if (featureName != null && !featureName.isEmpty()) {
+            String qualified = featureName + "." + property;
+            if (type != null) {
+                propertyTypes.put(qualified, type);
+                if (!propertyTypes.containsKey(property)) {
+                    propertyTypes.put(property, type);
+                }
+            }
+            if (itemType != null) {
+                propertyItemTypes.put(qualified, itemType);
+                if (!propertyItemTypes.containsKey(property)) {
+                    propertyItemTypes.put(property, itemType);
+                }
+            }
+        } else {
+            addPropertyType(property, type, itemType);
+        }
+    }
+
     /** The declared type of a property (e.g. {@code Id}, {@code Float}, an enum name), or null. */
     public String getPropertyType(String property) {
         return property != null ? propertyTypes.get(property) : null;
     }
 
+    /**
+     * The declared type of {@code featureName.propertyName}, falling back to the bare
+     * {@code propertyName} entry when no qualified entry is present.
+     */
+    public String getPropertyType(String featureName, String propertyName) {
+        if (propertyName == null) {
+            return null;
+        }
+        if (featureName != null && !featureName.isEmpty()) {
+            String qualified = propertyTypes.get(featureName + "." + propertyName);
+            if (qualified != null) {
+                return qualified;
+            }
+        }
+        return propertyTypes.get(propertyName);
+    }
+
     /** For an {@code Array} property, the declared item type (e.g. {@code Id}), or null. */
     public String getPropertyItemType(String property) {
         return property != null ? propertyItemTypes.get(property) : null;
+    }
+
+    /**
+     * For an {@code Array} property, the declared item type of {@code featureName.propertyName},
+     * falling back to the bare {@code propertyName} entry when no qualified entry is present.
+     */
+    public String getPropertyItemType(String featureName, String propertyName) {
+        if (propertyName == null) {
+            return null;
+        }
+        if (featureName != null && !featureName.isEmpty()) {
+            String qualified = propertyItemTypes.get(featureName + "." + propertyName);
+            if (qualified != null) {
+                return qualified;
+            }
+        }
+        return propertyItemTypes.get(propertyName);
     }
 
     public Map<String, String> getPropertyTypes() {

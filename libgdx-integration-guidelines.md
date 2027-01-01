@@ -15,7 +15,7 @@ repositories {
     mavenLocal()
 }
 dependencies {
-    implementation 'com.articy.runtime:articy-java-runtime:1.0.0'
+    implementation 'com.articy:runtime:1.0.0'
 }
 ```
 
@@ -66,11 +66,15 @@ Create a `GameActionHandler` to execute Expresso scripts (e.g., `GiveItem("Playe
 ```java
 public class GameActionHandler implements IScriptMethodProvider {
     private final Engine ashleyEngine;
-    private final ArticyVariableManager variableManager;
+    private ArticyVariableManager variableContext;
 
-    public GameActionHandler(Engine engine, ArticyVariableManager vm) {
+    public GameActionHandler(Engine engine) {
         this.ashleyEngine = engine;
-        this.variableManager = vm;
+    }
+
+    @Override
+    public void setVariableContext(ArticyVariableManager vars) {
+        this.variableContext = vars;
     }
 
     @Override
@@ -88,7 +92,7 @@ public class GameActionHandler implements IScriptMethodProvider {
 
     @Override
     public boolean isShadowState() {
-        return variableManager.isInShadowState();
+        return variableContext != null && variableContext.isInShadowState();
     }
 
     private void executeGiveItem(String target, String item) {
@@ -132,7 +136,7 @@ public class CanTalkCondition extends LeafTask<NPCEntity> {
         ArticyFlowPlayer player = getNPC().getFlowPlayer();
         // Check if there are any valid dialogue branches currently available
         // before showing a "Talk" prompt.
-        if (player.getAvailableBranches().isEmpty()) {
+        if (player.getAllBranches().isEmpty()) {
             return Status.FAILED;
         }
         return Status.SUCCEEDED;

@@ -24,7 +24,7 @@ public class ArticySaveState implements Serializable {
     private static final long serialVersionUID = 1L;
 
     /** Current on-disk format version. Bumped when the serialised shape changes. */
-    public static final int CURRENT_VERSION = 1;
+    public static final int CURRENT_VERSION = 2;
 
     private static final ObjectMapper MAPPER = new ObjectMapper()
             .configure(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES, false);
@@ -48,6 +48,12 @@ public class ArticySaveState implements Serializable {
      * Absent/empty for an unmodified database.
      */
     private List<ObjectStateEntry> objectStates = new ArrayList<ObjectStateEntry>();
+
+    /**
+     * Per-stream state for named parallel flow streams registered on {@link ArticySession}.
+     * Absent/empty in v1 saves or when no named streams are registered.
+     */
+    private Map<String, FlowStreamState> streams = new LinkedHashMap<String, FlowStreamState>();
 
     public ArticySaveState() {
     }
@@ -114,6 +120,17 @@ public class ArticySaveState implements Serializable {
         this.objectStates = (objectStates == null)
                 ? new ArrayList<ObjectStateEntry>()
                 : new ArrayList<ObjectStateEntry>(objectStates);
+    }
+
+    /** Per-stream state for named parallel flow streams. Never null. */
+    public Map<String, FlowStreamState> getStreams() {
+        return streams;
+    }
+
+    public void setStreams(Map<String, FlowStreamState> streams) {
+        this.streams = (streams == null)
+                ? new LinkedHashMap<String, FlowStreamState>()
+                : new LinkedHashMap<String, FlowStreamState>(streams);
     }
 
     /** Deep-copies the two-level variable-set map so callers cannot mutate shared state. */
@@ -200,6 +217,86 @@ public class ArticySaveState implements Serializable {
             this.properties = (properties == null)
                     ? new LinkedHashMap<String, Object>()
                     : new LinkedHashMap<String, Object>(properties);
+        }
+    }
+
+    /**
+     * Serialisable snapshot of a single named parallel flow stream registered on an
+     * {@link ArticySession}. Isolated streams also persist their own variable sets and seen
+     * counters.
+     */
+    public static class FlowStreamState implements Serializable {
+        private static final long serialVersionUID = 1L;
+
+        private String streamId;
+        private long nodeId = -1L;
+        private Long speakerId;
+        private Long entryPinId;
+        private boolean isolated;
+        private Map<String, Map<String, Object>> isolatedVariables;
+        private Map<Long, Integer> isolatedSeenCounters;
+
+        public FlowStreamState() {
+        }
+
+        public String getStreamId() {
+            return streamId;
+        }
+
+        public void setStreamId(String streamId) {
+            this.streamId = streamId;
+        }
+
+        public long getNodeId() {
+            return nodeId;
+        }
+
+        public void setNodeId(long nodeId) {
+            this.nodeId = nodeId;
+        }
+
+        public Long getSpeakerId() {
+            return speakerId;
+        }
+
+        public void setSpeakerId(Long speakerId) {
+            this.speakerId = speakerId;
+        }
+
+        public Long getEntryPinId() {
+            return entryPinId;
+        }
+
+        public void setEntryPinId(Long entryPinId) {
+            this.entryPinId = entryPinId;
+        }
+
+        public boolean isIsolated() {
+            return isolated;
+        }
+
+        public void setIsolated(boolean isolated) {
+            this.isolated = isolated;
+        }
+
+        public Map<String, Map<String, Object>> getIsolatedVariables() {
+            return isolatedVariables;
+        }
+
+        public void setIsolatedVariables(Map<String, Map<String, Object>> isolatedVariables) {
+            this.isolatedVariables = (isolatedVariables == null)
+                    ? null
+                    : deepCopyVariables(isolatedVariables);
+        }
+
+        public Map<Long, Integer> getIsolatedSeenCounters() {
+            return isolatedSeenCounters;
+        }
+
+        public void setIsolatedSeenCounters(Map<Long, Integer> isolatedSeenCounters) {
+            this.isolatedSeenCounters = (isolatedSeenCounters == null)
+                    ? null
+                    : new HashMap<Long, Integer>(isolatedSeenCounters);
         }
     }
 }

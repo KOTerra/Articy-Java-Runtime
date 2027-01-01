@@ -67,14 +67,16 @@ public class RestoreStateFidelityTest {
     }
 
     private static String stateKey(long node,
+                                   Long entryPinId,
                                    Map<String, Map<String, Object>> vars,
                                    Map<Long, Integer> seen) {
-        return node + "#" + deepCopy(vars) + "#" + new TreeMap<>(seen);
+        return node + ":" + entryPinId + "#" + deepCopy(vars) + "#" + new TreeMap<>(seen);
     }
 
     /** One reachable position in the dialogue, captured well enough to be recreated from a save. */
     private static class Snapshot {
         long nodeId;
+        Long entryPinId;
         String branchSignature;
         Map<String, Map<String, Object>> variables;
         Map<Long, Integer> seenCounters;
@@ -114,12 +116,14 @@ public class RestoreStateFidelityTest {
             if (!replayed || rec.paused == null) continue;
 
             String key = stateKey(rec.paused.getId(),
+                    player.getCurrentEntryPinId(),
                     session.getVariableManager().getVariableSets(),
                     session.getSeenCounters().snapshot());
             if (states.containsKey(key)) continue;
 
             Snapshot snap = new Snapshot();
             snap.nodeId = rec.paused.getId();
+            snap.entryPinId = player.getCurrentEntryPinId();
             snap.branchSignature = branchSignature(rec.branches);
             snap.variables = deepCopy(session.getVariableManager().getVariableSets());
             snap.seenCounters = new HashMap<>(session.getSeenCounters().snapshot());
@@ -145,7 +149,7 @@ public class RestoreStateFidelityTest {
             rec.paused = null;
             rec.branches = new ArrayList<>();
 
-            player.restoreState(snap.nodeId);
+            player.restoreState(snap.nodeId, null, snap.entryPinId);
 
             if (rec.paused == null || rec.paused.getId() != snap.nodeId) {
                 failures.add("node " + snap.nodeId + ": restored cursor landed on "

@@ -1,6 +1,6 @@
 # Articy Java Runtime
 
-A pure, engine-agnostic Java library (JDK 8+) for parsing and executing narrative data exported from Articy:draft 3 using the Generic Engine Export (JSON).
+A pure, engine-agnostic Java library (JDK 8+) for parsing and executing narrative data exported from Articy:draft 3 and Articy:draft X using the Generic Engine Export (JSON).
 
 ## Features
 
@@ -21,12 +21,20 @@ A pure, engine-agnostic Java library (JDK 8+) for parsing and executing narrativ
 
 ## Installation
 
-Add the following dependencies to your `build.gradle`:
+Publish locally and add the runtime dependency to your `build.gradle` (Jackson Databind and Commons JEXL 3 are pulled in transitively):
+
+```bash
+./gradlew publishToMavenLocal
+```
 
 ```gradle
+repositories {
+    mavenLocal()
+    mavenCentral()
+}
+
 dependencies {
-    implementation 'com.fasterxml.jackson.core:jackson-databind:2.15.2'
-    implementation 'org.apache.commons:commons-jexl3:3.3'
+    implementation 'com.articy:runtime:1.0.0'
 }
 ```
 
@@ -71,6 +79,30 @@ b.getVariableManager();   // b's variables, unaffected by a
 
 You can promote a session to be the static default with `ArticyRuntime.setSession(session)`, or read
 the current one with `ArticyRuntime.getSession()`.
+
+### Loading via `ArticyResourceProvider`
+
+For platforms without direct `java.io.File` access (Android APK assets, desktop fat JARs, iOS
+RoboVM bundles), load exports through `ArticyResourceProvider`. Windows backslash separators
+(`Assets\Images\...`) in `.articygen` archives are normalized to `/` automatically:
+
+```java
+// From a directory:
+try (ArticyResourceProvider provider = ArticyResourceProvider.forDirectory(new File("exports/project"))) {
+    new ArticyLoader(db, vm).load(provider);
+}
+
+// From a .articygen ZIP archive file:
+try (ArticyResourceProvider provider = ArticyResourceProvider.forArchive(new File("exports/project.articygen"))) {
+    new ArticyLoader(db, vm).load(provider);
+}
+
+// From any InputStream (APK assets, classpath resources, etc.):
+try (InputStream in = getClass().getResourceAsStream("/project.articygen");
+     ArticyResourceProvider provider = ArticyResourceProvider.forZipStream(in)) {
+    new ArticyLoader(db, vm).load(provider);
+}
+```
 
 ### Localization
 
@@ -125,6 +157,12 @@ ArticyFlowPlayer player = new ArticyFlowPlayer(db, vm, ArticyRuntime.getEngine()
 // Start traversal at a specific node ID
 player.startOn(0x0100000000002CC2L);
 ```
+
+When a paused node has outgoing script pins that should run before exiting (matching the official
+Articy runtimes' `FinishCurrentPausedObject`), call `player.finishCurrentPausedObject()` (or pass a
+`Branch` directly to `advance(branch)`). Multiple concurrent `ArticyFlowPlayer` instances can be
+driven in parallel over separate `ArticySession`s or isolated parallel streams with independent
+shadow-state forecasting.
 
 Everything a branch does while it is merely being *forecast* is isolated: global variables, seen
 counters and object properties written by a branch that is explored but never taken are all rolled

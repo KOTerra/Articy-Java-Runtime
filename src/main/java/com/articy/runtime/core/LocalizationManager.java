@@ -23,10 +23,14 @@ public class LocalizationManager {
      */
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    private static final String NULL_HEX_ID = "0x0000000000000000";
+
     /** key -> (language -> text) */
     private final Map<String, Map<String, String>> localizations = new ConcurrentHashMap<>();
     /** key -> (language -> voice-over asset id) */
     private final Map<String, Map<String, String>> voAssets = new ConcurrentHashMap<>();
+    /** LocaKeys present in JSON with zero language sub-objects (e.g. {"Context": "..."}). */
+    private final Set<String> knownEmptyKeys = ConcurrentHashMap.newKeySet();
     /** Languages declared by the manifest (may differ from what the loc files actually contain). */
     private final Set<String> declaredLanguages = ConcurrentHashMap.newKeySet();
 
@@ -62,23 +66,27 @@ public class LocalizationManager {
                 languages.fields().forEachRemaining(langEntry -> {
                     String lang = langEntry.getKey();
                     JsonNode langNode = langEntry.getValue();
-                    // Non-language metadata like "Context" is a plain string, not an object with "Text".
-                    if (langNode.isObject() && langNode.has("Text")) {
-                        String text = langNode.get("Text").asText();
-                        langMap.put(lang, text);
-                        if (langNode.has("VOAsset")) {
+                    // Non-language metadata like "Context" is a plain string, not a JSON object.
+                    if (langNode != null && langNode.isObject()) {
+                        if (langNode.has("Text") && !langNode.get("Text").isNull()) {
+                            langMap.put(lang, langNode.get("Text").asText());
+                        }
+                        if (langNode.has("VOAsset") && !langNode.get("VOAsset").isNull()) {
                             String vo = langNode.get("VOAsset").asText();
-                            if (vo != null && !vo.isEmpty()) {
+                            if (vo != null && !vo.isEmpty() && !NULL_HEX_ID.equalsIgnoreCase(vo)) {
                                 voMap.put(lang, vo);
                             }
                         }
                     }
                 });
                 if (!langMap.isEmpty()) {
-                    localizations.put(key, langMap);
+                    localizations.computeIfAbsent(key, k -> new ConcurrentHashMap<>()).putAll(langMap);
+                    knownEmptyKeys.remove(key);
+                } else if (!localizations.containsKey(key)) {
+                    knownEmptyKeys.add(key);
                 }
                 if (!voMap.isEmpty()) {
-                    voAssets.put(key, voMap);
+                    voAssets.computeIfAbsent(key, k -> new ConcurrentHashMap<>()).putAll(voMap);
                 }
             });
         }
@@ -103,7 +111,7 @@ public class LocalizationManager {
         if (key == null) return "";
         Map<String, String> langMap = localizations.get(key);
         if (langMap == null || langMap.isEmpty()) {
-            return key;
+            return knownEmptyKeys.contains(key) ? "" : key;
         }
         String text = match(langMap, language);
         if (text != null) return text;
@@ -143,7 +151,7 @@ public class LocalizationManager {
     }
 
     public boolean hasKey(String key) {
-        return key != null && localizations.containsKey(key);
+        return key != null && (localizations.containsKey(key) || knownEmptyKeys.contains(key));
     }
 
     /**

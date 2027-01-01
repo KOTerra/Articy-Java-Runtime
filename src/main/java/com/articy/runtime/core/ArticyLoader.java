@@ -9,12 +9,12 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.logging.Level;
 import java.util.logging.Logger;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipFile;
 
 /**
  * Handles parsing and loading of Articy JSON export files.
@@ -55,52 +55,8 @@ public class ArticyLoader {
      * Parses manifest.json to find and load packages, variables, and hierarchy.
      */
     public void loadFromDirectory(String exportDir) throws IOException {
-        File manifestFile = new File(exportDir, "manifest.json");
-        JsonNode manifest = mapper.readTree(manifestFile);
-
-        parseManifestMetadata(manifest);
-
-        // 1. Load Global Variables
-        if (manifest.has("GlobalVariables")) {
-            String gvFile = manifest.get("GlobalVariables").get("FileName").asText();
-            loadGlobalVariables(new File(exportDir, gvFile));
-        }
-
-        // 2. Load Object Definitions BEFORE any package objects so they can be typed by Class.
-        if (manifest.has("ObjectDefinitions")) {
-            JsonNode od = manifest.get("ObjectDefinitions");
-            String odFile = resolveDefinitionsFileName(od);
-            if (odFile != null) {
-                File f = new File(exportDir, odFile);
-                if (f.exists()) {
-                    loadObjectDefinitions(mapper.readTree(f));
-                }
-            }
-        }
-
-        // 3. Load Script Methods (optional).
-        if (manifest.has("ScriptMethods")) {
-            String smFile = optionalFileName(manifest.get("ScriptMethods"));
-            if (smFile != null) {
-                File f = new File(exportDir, smFile);
-                if (f.exists()) {
-                    loadScriptMethods(mapper.readTree(f));
-                }
-            }
-        }
-
-        // 4. Load Packages
-        if (manifest.has("Packages")) {
-            for (JsonNode pkg : manifest.get("Packages")) {
-                String objFile = pkg.get("Files").get("Objects").get("FileName").asText();
-                loadObjects(new File(exportDir, objFile));
-            }
-        }
-
-        // 5. Resolve Hierarchy (populates parentId and children lists)
-        if (manifest.has("Hierarchy")) {
-            String hierarchyFile = manifest.get("Hierarchy").get("FileName").asText();
-            loadHierarchy(new File(exportDir, hierarchyFile));
+        try (ArticyResourceProvider provider = ArticyResourceProvider.forDirectory(new File(exportDir))) {
+            load(provider);
         }
     }
 
@@ -108,82 +64,88 @@ public class ArticyLoader {
      * Loads Articy data directly from a .articygen (ZIP) archive.
      */
     public void loadFromArchive(File archiveFile) throws IOException {
-        try (ZipFile zip = new ZipFile(archiveFile)) {
-            ZipEntry manifestEntry = zip.getEntry("manifest.json");
-            if (manifestEntry == null) {
-                throw new IOException("Archive is missing manifest.json");
-            }
-
-            JsonNode manifest;
-            try (InputStream is = zip.getInputStream(manifestEntry)) {
-                manifest = mapper.readTree(is);
-            }
-
-            parseManifestMetadata(manifest);
-
-            // 1. Load Global Variables
-            if (manifest.has("GlobalVariables")) {
-                String gvFile = manifest.get("GlobalVariables").get("FileName").asText();
-                readZipTree(zip, gvFile, GLOBAL_VARIABLES);
-            }
-
-            // 2. Object Definitions before packages.
-            if (manifest.has("ObjectDefinitions")) {
-                String odFile = resolveDefinitionsFileName(manifest.get("ObjectDefinitions"));
-                readZipTree(zip, odFile, OBJECT_DEFINITIONS);
-            }
-
-            // 3. Script Methods (optional).
-            if (manifest.has("ScriptMethods")) {
-                readZipTree(zip, optionalFileName(manifest.get("ScriptMethods")), SCRIPT_METHODS);
-            }
-
-            // 4. Load Packages
-            if (manifest.has("Packages")) {
-                for (JsonNode pkg : manifest.get("Packages")) {
-                    String objFile = pkg.get("Files").get("Objects").get("FileName").asText();
-                    readZipTree(zip, objFile, OBJECTS);
-                }
-            }
-
-            // 5. Resolve Hierarchy
-            if (manifest.has("Hierarchy")) {
-                String hierarchyFile = manifest.get("Hierarchy").get("FileName").asText();
-                readZipTree(zip, hierarchyFile, HIERARCHY);
-            }
+        try (ArticyResourceProvider provider = ArticyResourceProvider.forArchive(archiveFile)) {
+            load(provider);
         }
     }
 
-    // Small dispatch constants so archive loading can reuse the file readers.
-    private static final int GLOBAL_VARIABLES = 0;
-    private static final int OBJECT_DEFINITIONS = 1;
-    private static final int SCRIPT_METHODS = 2;
-    private static final int OBJECTS = 3;
-    private static final int HIERARCHY = 4;
+    /**
+     * Loads all Articy data from an {@link ArticyResourceProvider} (directory, ZIP archive, or
+     * in-memory ZIP stream). Opens each entry at most once.
+     */
+    public void load(ArticyResourceProvider provider) throws IOException {
+        if (provider == null) {
+            throw new IllegalArgumentException("provider must not be null");
+        }
+        if (!provider.exists("manifest.json")) {
+            throw new IOException("Export source is missing manifest.json");
+        }
 
-    private void readZipTree(ZipFile zip, String fileName, int kind) throws IOException {
-        if (fileName == null) {
-            return;
+        JsonNode manifest = readJson(provider, "manifest.json");
+        if (manifest == null || !manifest.isObject()) {
+            throw new IOException("manifest.json must contain a JSON object");
         }
-        ZipEntry entry = zip.getEntry(fileName);
-        if (entry == null) {
-            return;
+
+        parseManifestMetadata(manifest);
+
+        // 1. Load Global Variables
+        String gvFile = optionalFileName(manifest.get("GlobalVariables"));
+        if (gvFile != null && provider.exists(gvFile)) {
+            loadGlobalVariables(readJson(provider, gvFile));
         }
-        try (InputStream is = zip.getInputStream(entry)) {
-            JsonNode tree = mapper.readTree(is);
-            switch (kind) {
-                case GLOBAL_VARIABLES: loadGlobalVariables(tree); break;
-                case OBJECT_DEFINITIONS: loadObjectDefinitions(tree); break;
-                case SCRIPT_METHODS: loadScriptMethods(tree); break;
-                case OBJECTS: loadObjects(tree); break;
-                case HIERARCHY: loadHierarchy(tree); break;
-                default: break;
+
+        // 2. Load Object Definitions BEFORE any package objects so they can be typed by Class.
+        String odFile = resolveDefinitionsFileName(manifest.get("ObjectDefinitions"));
+        if (odFile != null && provider.exists(odFile)) {
+            loadObjectDefinitions(readJson(provider, odFile));
+        }
+
+        // 3. Load Script Methods (optional).
+        String smFile = optionalFileName(manifest.get("ScriptMethods"));
+        if (smFile != null && provider.exists(smFile)) {
+            loadScriptMethods(readJson(provider, smFile));
+        }
+
+        // 4. Load Packages (skipping any with IsIncluded == false).
+        JsonNode packages = manifest.get("Packages");
+        if (packages != null && packages.isArray()) {
+            for (JsonNode pkg : packages) {
+                if (pkg == null || !pkg.isObject()) {
+                    continue;
+                }
+                JsonNode isIncluded = pkg.get("IsIncluded");
+                if (isIncluded != null && isIncluded.isBoolean() && !isIncluded.booleanValue()) {
+                    continue;
+                }
+                JsonNode files = pkg.get("Files");
+                JsonNode objectsNode = files != null ? files.get("Objects") : null;
+                String objFile = optionalFileName(objectsNode);
+                if (objFile == null) {
+                    LOG.warning("[ArticyRuntime] Skipping package entry with missing Objects.FileName.");
+                    continue;
+                }
+                if (!provider.exists(objFile)) {
+                    throw new IOException("Package objects file not found: " + objFile);
+                }
+                loadObjects(readJson(provider, objFile));
             }
+        }
+
+        // 5. Resolve Hierarchy (populates parentId and children lists in authored sibling order).
+        String hierarchyFile = optionalFileName(manifest.get("Hierarchy"));
+        if (hierarchyFile != null && provider.exists(hierarchyFile)) {
+            loadHierarchy(readJson(provider, hierarchyFile));
+        }
+    }
+
+    private JsonNode readJson(ArticyResourceProvider provider, String path) throws IOException {
+        try (InputStream is = provider.open(path)) {
+            return mapper.readTree(is);
         }
     }
 
     private String resolveDefinitionsFileName(JsonNode objectDefinitions) {
-        if (objectDefinitions == null) {
+        if (objectDefinitions == null || !objectDefinitions.isObject()) {
             return null;
         }
         if (objectDefinitions.has("Types")) {
@@ -193,29 +155,37 @@ public class ArticyLoader {
     }
 
     private String optionalFileName(JsonNode node) {
-        if (node != null && node.has("FileName")) {
-            return node.get("FileName").asText();
+        if (node != null && node.isObject() && node.has("FileName")) {
+            JsonNode fn = node.get("FileName");
+            if (fn != null && !fn.isNull()) {
+                String text = fn.asText();
+                return (text != null && !text.isEmpty()) ? text : null;
+            }
         }
         return null;
     }
 
     private void parseManifestMetadata(JsonNode manifest) {
-        if (manifest.has("Project")) {
-            JsonNode project = manifest.get("Project");
-            if (project.has("Name")) {
+        JsonNode project = manifest.get("Project");
+        if (project != null && project.isObject()) {
+            if (project.has("Name") && !project.get("Name").isNull()) {
                 database.setProjectName(project.get("Name").asText());
             }
-            if (project.has("Guid")) {
+            if (project.has("Guid") && !project.get("Guid").isNull()) {
                 database.setProjectGuid(project.get("Guid").asText());
             }
         }
-        if (manifest.has("Languages")) {
+        JsonNode languages = manifest.get("Languages");
+        if (languages != null && languages.isArray()) {
             List<String> langs = new ArrayList<>();
-            for (JsonNode lang : manifest.get("Languages")) {
-                if (lang.has("CultureName")) {
+            for (JsonNode lang : languages) {
+                if (lang == null || lang.isNull()) {
+                    continue;
+                }
+                if (lang.isObject() && lang.has("CultureName") && !lang.get("CultureName").isNull()) {
                     String culture = lang.get("CultureName").asText();
                     langs.add(culture);
-                    Boolean voiceOver = lang.has("IsVoiceOver")
+                    Boolean voiceOver = lang.has("IsVoiceOver") && !lang.get("IsVoiceOver").isNull()
                             ? lang.get("IsVoiceOver").asBoolean() : null;
                     Integer languageId = lang.has("ArticyLanguageId") && lang.get("ArticyLanguageId").isNumber()
                             ? lang.get("ArticyLanguageId").asInt() : null;
@@ -226,11 +196,10 @@ public class ArticyLoader {
             }
             database.setAvailableLanguages(langs);
         }
-        if (manifest.has("Settings")) {
-            JsonNode settings = manifest.get("Settings");
-            if (settings.has("ExportVersion")) {
-                database.setExportVersion(settings.get("ExportVersion").asText());
-            }
+        JsonNode settings = manifest.get("Settings");
+        if (settings != null && settings.isObject()
+                && settings.has("ExportVersion") && !settings.get("ExportVersion").isNull()) {
+            database.setExportVersion(settings.get("ExportVersion").asText());
         }
     }
 
@@ -261,7 +230,7 @@ public class ArticyLoader {
             }
 
             // Base-class property Type metadata (top-level Properties[]).
-            parsePropertyTypes(def, defNode.get("Properties"));
+            parsePropertyTypes(def, null, defNode.get("Properties"));
 
             JsonNode template = defNode.get("Template");
             if (template != null && template.has("Features")) {
@@ -280,8 +249,8 @@ public class ArticyLoader {
                         }
                     }
                     def.addFeature(featureName, propNames);
-                    // Feature property Type metadata.
-                    parsePropertyTypes(def, feature.get("Properties"));
+                    // Feature property Type metadata (qualified by featureName to prevent collisions).
+                    parsePropertyTypes(def, featureName, feature.get("Properties"));
                 }
             }
             database.registerDefinition(def);
@@ -289,7 +258,7 @@ public class ArticyLoader {
     }
 
     /** Retains each property's declared {@code Type} (and {@code ItemType} for arrays). */
-    private void parsePropertyTypes(ObjectDefinition def, JsonNode properties) {
+    private void parsePropertyTypes(ObjectDefinition def, String featureName, JsonNode properties) {
         if (properties == null || !properties.isArray()) {
             return;
         }
@@ -299,7 +268,7 @@ public class ArticyLoader {
             if (name == null) continue;
             String type = prop.has("Type") ? prop.get("Type").asText() : null;
             String itemType = prop.has("ItemType") ? prop.get("ItemType").asText() : null;
-            def.addPropertyType(name, type, itemType);
+            def.addPropertyType(featureName, name, type, itemType);
         }
     }
 
@@ -360,29 +329,49 @@ public class ArticyLoader {
      * and "VariableSets" (test-project format with Name keys).
      */
     private void loadGlobalVariables(JsonNode root) {
+        if (root == null || !root.isObject()) {
+            return;
+        }
         if (root.has("GlobalVariables")) {
-            for (JsonNode setNode : root.get("GlobalVariables")) {
-                String setName = setNode.get("Namespace").asText();
-                for (JsonNode varNode : setNode.get("Variables")) {
-                    String varName   = varNode.get("Variable").asText();
-                    String type      = varNode.get("Type").asText();
-                    String valueStr  = varNode.get("Value").asText();
-                    String desc      = varNode.has("Description") ? varNode.get("Description").asText() : null;
-                    Object value = parseValue(type, valueStr);
-                    variableManager.declareVariable(setName, varName, type, value, desc);
-                }
-            }
+            parseVariableSets(root.get("GlobalVariables"), "Namespace", "Variable");
         } else if (root.has("VariableSets")) {
-            for (JsonNode setNode : root.get("VariableSets")) {
-                String setName = setNode.get("Name").asText();
-                for (JsonNode varNode : setNode.get("Variables")) {
-                    String varName   = varNode.get("Name").asText();
-                    String type      = varNode.get("Type").asText();
-                    String valueStr  = varNode.get("Value").asText();
-                    String desc      = varNode.has("Description") ? varNode.get("Description").asText() : null;
-                    Object value = parseValue(type, valueStr);
-                    variableManager.declareVariable(setName, varName, type, value, desc);
+            parseVariableSets(root.get("VariableSets"), "Name", "Name");
+        }
+    }
+
+    private void parseVariableSets(JsonNode setsNode, String setKey, String varKey) {
+        if (setsNode == null || !setsNode.isArray()) {
+            return;
+        }
+        for (JsonNode setNode : setsNode) {
+            if (setNode == null || !setNode.isObject()) {
+                continue;
+            }
+            JsonNode setNameNode = setNode.get(setKey);
+            JsonNode varsNode = setNode.get("Variables");
+            if (setNameNode == null || setNameNode.isNull() || varsNode == null || !varsNode.isArray()) {
+                LOG.warning("[ArticyRuntime] Skipping malformed variable set missing " + setKey + " or Variables.");
+                continue;
+            }
+            String setName = setNameNode.asText();
+            for (JsonNode varNode : varsNode) {
+                if (varNode == null || !varNode.isObject()) {
+                    continue;
                 }
+                JsonNode nameNode = varNode.get(varKey);
+                JsonNode typeNode = varNode.get("Type");
+                JsonNode valueNode = varNode.get("Value");
+                if (nameNode == null || nameNode.isNull() || typeNode == null || typeNode.isNull()) {
+                    LOG.warning("[ArticyRuntime] Skipping malformed variable in set \"" + setName + "\".");
+                    continue;
+                }
+                String varName = nameNode.asText();
+                String type = typeNode.asText();
+                String valueStr = (valueNode != null && !valueNode.isNull()) ? valueNode.asText() : "";
+                JsonNode descNode = varNode.get("Description");
+                String desc = (descNode != null && !descNode.isNull()) ? descNode.asText() : null;
+                Object value = parseValue(type, valueStr);
+                variableManager.declareVariable(setName, varName, type, value, desc);
             }
         }
     }
@@ -406,7 +395,13 @@ public class ArticyLoader {
     }
 
     private void loadHierarchy(JsonNode root) {
+        if (root == null || !root.isObject()) {
+            return;
+        }
         JsonNode top = root.has("Hierarchy") ? root.get("Hierarchy") : root;
+        if (top == null || !top.isObject()) {
+            return;
+        }
 
         java.util.Map<Long, JsonNode> nodeById = new java.util.HashMap<>();
         java.util.Map<Long, Long> parentById = new java.util.HashMap<>();
@@ -432,14 +427,43 @@ public class ArticyLoader {
             }
         }
 
-        // 3. Wire children lists once everything (including placeholders) is registered.
+        // 3. Wire children lists in exact hierarchy.json sibling order.
+        Set<Long> wiredIds = new HashSet<>();
+        wireHierarchyChildren(top, wiredIds);
+
+        // 4. Fallback pass: attach any orphan objects whose parentId != 0 was not present in hierarchy.json.
         for (ArticyObject obj : database.getAllObjects()) {
             long pid = obj.getParentId();
-            if (pid != 0L) {
+            if (pid != 0L && !wiredIds.contains(obj.getId())) {
                 ArticyObject parent = database.getObject(pid, ArticyObject.class);
                 if (parent != null) {
                     parent.addChild(obj);
+                    wiredIds.add(obj.getId());
                 }
+            }
+        }
+    }
+
+    private void wireHierarchyChildren(JsonNode node, Set<Long> wiredIds) {
+        if (node == null || !node.has("Id") || node.get("Id").isNull()) {
+            return;
+        }
+        long parentId = ArticyDatabase.parseHexId(node.get("Id").asText());
+        ArticyObject parent = parentId != 0L ? database.getObject(parentId, ArticyObject.class) : null;
+        JsonNode children = node.get("Children");
+        if (children != null && children.isArray()) {
+            for (JsonNode childNode : children) {
+                if (childNode == null || !childNode.has("Id") || childNode.get("Id").isNull()) {
+                    continue;
+                }
+                long childId = ArticyDatabase.parseHexId(childNode.get("Id").asText());
+                if (parent != null && childId != 0L) {
+                    ArticyObject child = database.getObject(childId, ArticyObject.class);
+                    if (child != null && wiredIds.add(childId)) {
+                        parent.addChild(child);
+                    }
+                }
+                wireHierarchyChildren(childNode, wiredIds);
             }
         }
     }
@@ -597,8 +621,15 @@ public class ArticyLoader {
 
     /** Parses the universal properties shared by all articy objects. */
     private void parseUniversalProperties(ArticyObject obj, JsonNode props) {
-        if (props.has("DisplayName")) obj.setDisplayName(props.get("DisplayName").asText());
-        if (props.has("ExternalId")) obj.setExternalId(props.get("ExternalId").asText());
+        if (props.has("DisplayName") && !props.get("DisplayName").isNull()) {
+            obj.setDisplayName(props.get("DisplayName").asText());
+        }
+        if (props.has("Text") && !props.get("Text").isNull()) {
+            obj.setText(props.get("Text").asText());
+        }
+        if (props.has("ExternalId") && !props.get("ExternalId").isNull()) {
+            obj.setExternalId(props.get("ExternalId").asText());
+        }
         if (props.has("ShortId") && props.get("ShortId").isNumber()) {
             obj.setShortId(props.get("ShortId").asLong());
         }
@@ -682,6 +713,20 @@ public class ArticyLoader {
             }
             if (props.has("ForcedHeight") && props.get("ForcedHeight").isNumber()) {
                 lt.setForcedHeight(props.get("ForcedHeight").asDouble());
+            }
+        } else if (obj instanceof Path) {
+            Path p = (Path) obj;
+            for (Vertex v : parseVertices(props)) p.addVertex(v);
+            applyTransform(props.get("Transform"), p::setTransformPivot, p::setTransformRotation,
+                    p::setTransformTranslation, p::setTransformMatrix);
+            if (props.has("StartCap") && !props.get("StartCap").isNull()) {
+                p.setStartCap(props.get("StartCap").asText());
+            }
+            if (props.has("EndCap") && !props.get("EndCap").isNull()) {
+                p.setEndCap(props.get("EndCap").asText());
+            }
+            if (props.has("LineWidth") && props.get("LineWidth").isNumber()) {
+                p.setLineWidth(props.get("LineWidth").asDouble());
             }
         }
     }
@@ -773,7 +818,10 @@ public class ArticyLoader {
         return 0.0;
     }
 
-    /** Converts an articy Color object ({r,g,b[,a]} floats 0..1) to a "#RRGGBB" string. */
+    /**
+     * Converts an articy Color object ({r,g,b[,a]} floats 0..1) to a "#RRGGBB" string (or
+     * "#RRGGBBAA" when alpha &lt; 255).
+     */
     private String colorToHex(JsonNode color) {
         if (color == null) {
             return null;
@@ -785,6 +833,12 @@ public class ArticyLoader {
             int r = clampChannel(color.get("r").asDouble());
             int g = clampChannel(color.get("g").asDouble());
             int b = clampChannel(color.get("b").asDouble());
+            if (color.has("a") && color.get("a").isNumber()) {
+                int a = clampChannel(color.get("a").asDouble());
+                if (a < 255) {
+                    return String.format("#%02X%02X%02X%02X", r, g, b, a);
+                }
+            }
             return String.format("#%02X%02X%02X", r, g, b);
         }
         return null;
@@ -842,17 +896,21 @@ public class ArticyLoader {
      * Each parsed Pin is also registered in the database for O(1) pin-by-ID lookups.
      */
     private void parseFlowProperties(FlowObject flowObj, JsonNode props) {
-        if (props.has("InputPins")) {
-            for (JsonNode pinNode : props.get("InputPins")) {
+        JsonNode inputPins = props.get("InputPins");
+        if (inputPins != null && inputPins.isArray()) {
+            for (JsonNode pinNode : inputPins) {
                 Pin pin = parsePin(pinNode);
+                if (pin == null) continue;
                 pin.setOwnerId(flowObj.getId());
                 flowObj.getInputPins().add(pin);
                 database.registerPin(pin);
             }
         }
-        if (props.has("OutputPins")) {
-            for (JsonNode pinNode : props.get("OutputPins")) {
+        JsonNode outputPins = props.get("OutputPins");
+        if (outputPins != null && outputPins.isArray()) {
+            for (JsonNode pinNode : outputPins) {
                 Pin pin = parsePin(pinNode);
+                if (pin == null) continue;
                 pin.setOwnerId(flowObj.getId());
                 flowObj.getOutputPins().add(pin);
                 database.registerPin(pin);
@@ -861,17 +919,36 @@ public class ArticyLoader {
     }
 
     private Pin parsePin(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        JsonNode idNode = node.get("Id");
+        if (idNode == null || idNode.isNull()) {
+            LOG.warning("[ArticyRuntime] Skipping pin with missing Id.");
+            return null;
+        }
         Pin pin = new Pin();
-        pin.setId(ArticyDatabase.parseHexId(node.get("Id").asText()));
-        if (node.has("Text")) pin.setScript(node.get("Text").asText());
-        if (node.has("Expression")) pin.setScript(node.get("Expression").asText());
+        pin.setId(ArticyDatabase.parseHexId(idNode.asText()));
+        if (node.has("Text") && !node.get("Text").isNull()) pin.setScript(node.get("Text").asText());
+        if (node.has("Expression") && !node.get("Expression").isNull()) pin.setScript(node.get("Expression").asText());
 
-        if (node.has("Connections")) {
-            for (JsonNode connNode : node.get("Connections")) {
-                long targetPin = ArticyDatabase.parseHexId(connNode.get("TargetPin").asText());
-                long targetNode = ArticyDatabase.parseHexId(connNode.get("Target").asText());
+        JsonNode connections = node.get("Connections");
+        if (connections != null && connections.isArray()) {
+            for (JsonNode connNode : connections) {
+                if (connNode == null || !connNode.isObject()) {
+                    continue;
+                }
+                JsonNode targetPinNode = connNode.get("TargetPin");
+                JsonNode targetNodeJson = connNode.get("Target");
+                if (targetPinNode == null || targetPinNode.isNull()
+                        || targetNodeJson == null || targetNodeJson.isNull()) {
+                    LOG.warning("[ArticyRuntime] Skipping malformed pin connection missing Target/TargetPin.");
+                    continue;
+                }
+                long targetPin = ArticyDatabase.parseHexId(targetPinNode.asText());
+                long targetNode = ArticyDatabase.parseHexId(targetNodeJson.asText());
                 Connection connection = new Connection(targetPin, targetNode);
-                if (connNode.has("Label")) {
+                if (connNode.has("Label") && !connNode.get("Label").isNull()) {
                     connection.setLabel(connNode.get("Label").asText());
                 }
                 if (connNode.has("Color")) {
@@ -890,7 +967,7 @@ public class ArticyLoader {
             try {
                 return registry.get(type).getDeclaredConstructor().newInstance();
             } catch (Exception e) {
-                System.err.println("ArticyLoader: Failed to instantiate custom type: " + type);
+                LOG.log(Level.WARNING, "ArticyLoader: Failed to instantiate custom type: " + type, e);
                 return null;
             }
         }

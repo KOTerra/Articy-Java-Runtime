@@ -36,8 +36,25 @@ import java.util.logging.Logger;
  */
 public class ArticyFlowPlayer {
 
+    /** Controls how forecasted branches are ordered before presentation indices are assigned. */
+    public enum BranchOrdering {
+        /** Sort by target node canvas X, then Y, then node id (default). */
+        POSITION_XY,
+        /** Sort by target node canvas Y, then X, then node id. */
+        POSITION_YX,
+        /** Preserve natural DFS pin and connection traversal order. */
+        PIN_AND_CONNECTION_ORDER
+    }
+
     /** Articy's default maximum exploration depth (branch path length) before aborting a descent. */
     public static final int DEFAULT_EXPLORE_LIMIT = 128;
+
+    /**
+     * Default cap on how many total exploration steps ({@code exploreFrom} visits) a single
+     * exploration may perform, bounding dead-end diamond topologies where {@link #branchLimit}
+     * alone would never fire.
+     */
+    public static final int DEFAULT_MAX_EXPLORE_STEPS = 4096;
 
     /**
      * Default cap on how many branches a single exploration may produce.
@@ -64,9 +81,12 @@ public class ArticyFlowPlayer {
     private final ArticyVariableManager masterVars;
     private final IArticyFlowPlayerCallbacks callbacks;
     private final IScriptMethodProvider methodProvider;
+    private SeenCounterStore seenCounters;
 
+    private String streamId;
     private Set<Class<? extends FlowObject>> pauseOnTypes = new LinkedHashSet<>();
     private FlowObject currentPausedObject;
+    private Pin currentEntryPin;
 
     /**
      * The speaker that "sticks" as flow passes through nodes that carry no speaker of their own
@@ -81,8 +101,13 @@ public class ArticyFlowPlayer {
 
     private int exploreLimit = DEFAULT_EXPLORE_LIMIT;
     private int branchLimit = DEFAULT_BRANCH_LIMIT;
+    private int maxExploreSteps = DEFAULT_MAX_EXPLORE_STEPS;
+    private BranchOrdering branchOrdering = BranchOrdering.POSITION_XY;
     private boolean keepInvalidBranches = false;
     private boolean branchLimitWarned = false;
+    private int exploreStepCount = 0;
+    private boolean exploreStepLimitWarned = false;
+    private long pauseGeneration = 0L;
 
     /**
      * The node whose outgoing branches the current exploration hangs off. A bare {@code fallback()}
@@ -98,11 +123,15 @@ public class ArticyFlowPlayer {
     private final Set<Long> fallbackResolutionInProgress = new HashSet<>();
 
     /**
-     * Undo journal for object property writes, non-null only while branches are being explored.
-     * Speculative writes are rolled back so a branch the player never takes cannot mutate the
-     * database, mirroring how variables and seen counters are shadowed.
+     * Undo journal / overlay for object property writes, non-null only while branches are being
+     * explored. Speculative writes are rolled back so a branch the player never takes cannot mutate
+     * the database, mirroring how variables and seen counters are shadowed.
      */
     private ObjectPropertyShadow activeObjectShadow;
+
+    /** Transient active branch shadow state so {@code fallback(ref)} observes in-branch mutations. */
+    private ArticyVariableManager activeShadowVars;
+    private SeenCounterStore activeShadowSeen;
 
     /** The full, unfiltered, sorted+indexed branch list from the last exploration. */
     private List<Branch> lastAllBranches = new ArrayList<>();
@@ -110,11 +139,19 @@ public class ArticyFlowPlayer {
     public ArticyFlowPlayer(ArticyDatabase database, ArticyVariableManager variableManager,
                             ExpressoEngine engine, IScriptMethodProvider methodProvider,
                             IArticyFlowPlayerCallbacks callbacks) {
+        this(database, variableManager, engine, methodProvider, callbacks,
+                database != null ? database.getSeenCounters() : null);
+    }
+
+    public ArticyFlowPlayer(ArticyDatabase database, ArticyVariableManager variableManager,
+                            ExpressoEngine engine, IScriptMethodProvider methodProvider,
+                            IArticyFlowPlayerCallbacks callbacks, SeenCounterStore seenCounters) {
         this.database = database;
         this.masterVars = variableManager;
         this.engine = engine;
         this.methodProvider = methodProvider;
         this.callbacks = callbacks;
+        this.seenCounters = seenCounters;
 
         // Official articy default PauseOn: DialogueFragment | Dialogue | FlowFragment.
         this.pauseOnTypes.add(DialogueFragment.class);
@@ -178,6 +215,51 @@ public class ArticyFlowPlayer {
         this.branchLimitWarned = false;
     }
 
+    public int getMaxExploreSteps() {
+        return maxExploreSteps;
+    }
+
+    /**
+     * Caps total {@code exploreFrom} visits per exploration to prevent exponential blow-up on
+     * dead-end diamond topologies. A value {@code <= 0} disables the step cap.
+     */
+    public void setMaxExploreSteps(int maxExploreSteps) {
+        this.maxExploreSteps = maxExploreSteps;
+        this.exploreStepLimitWarned = false;
+    }
+
+    public BranchOrdering getBranchOrdering() {
+        return branchOrdering;
+    }
+
+    public void setBranchOrdering(BranchOrdering ordering) {
+        this.branchOrdering = ordering != null ? ordering : BranchOrdering.POSITION_XY;
+    }
+
+    public String getStreamId() {
+        return streamId;
+    }
+
+    public void setStreamId(String streamId) {
+        this.streamId = streamId;
+    }
+
+    public ArticyVariableManager getVariableManager() {
+        return masterVars;
+    }
+
+    public SeenCounterStore getSeenCounters() {
+        return seenStore();
+    }
+
+    public void setSeenCounters(SeenCounterStore seenCounters) {
+        this.seenCounters = seenCounters;
+    }
+
+    private SeenCounterStore seenStore() {
+        return seenCounters != null ? seenCounters : database.getSeenCounters();
+    }
+
     /**
      * Returns {@code true} once the branch cap is reached, warning once per exploration so a wide
      * flow does not flood the log.
@@ -191,6 +273,23 @@ public class ArticyFlowPlayer {
             LOG.warning("BranchLimit (" + branchLimit + ") reached; stopping exploration. The flow "
                     + "beyond this point is not being forecast. Raise it with setBranchLimit(int) if "
                     + "this is a legitimately wide flow.");
+        }
+        return true;
+    }
+
+    private boolean exploreStepLimitReached() {
+        if (maxExploreSteps <= 0) {
+            return false;
+        }
+        exploreStepCount++;
+        if (exploreStepCount <= maxExploreSteps) {
+            return false;
+        }
+        if (!exploreStepLimitWarned) {
+            exploreStepLimitWarned = true;
+            LOG.warning("MaxExploreSteps (" + maxExploreSteps + ") reached; aborting exploration "
+                    + "to avoid exponential dead-end traversal. Raise it with "
+                    + "setMaxExploreSteps(int) if needed.");
         }
         return true;
     }
@@ -219,33 +318,83 @@ public class ArticyFlowPlayer {
     // ------------------------------------------------------------------
 
     /**
-     * Starts flow traversal at the specified node. The start node itself is never a pause target
-     * (matching articy's cursor exemption): a container is tunnelled into, a leaf is committed to.
+     * Starts flow traversal at the specified node id.
      */
     public void startOn(long id) {
         ArticyObject obj = database.getObject(id, ArticyObject.class);
-        if (!(obj instanceof FlowObject)) {
+        if (obj instanceof FlowObject) {
+            startOn((FlowObject) obj);
+        }
+    }
+
+    /**
+     * Starts flow traversal at the node with the specified technical name.
+     */
+    public void startOn(String technicalName) {
+        ArticyObject obj = database.getObjectByTechnicalName(technicalName, ArticyObject.class);
+        if (obj instanceof FlowObject) {
+            startOn((FlowObject) obj);
+        }
+    }
+
+    /**
+     * Starts flow traversal at the specified node. The start node itself is never a pause target
+     * (matching articy's cursor exemption): a container is tunnelled into, a leaf is committed to.
+     */
+    public void startOn(FlowObject flowObj) {
+        if (flowObj == null) {
             return;
         }
-        FlowObject flowObj = (FlowObject) obj;
+        long gen = ++pauseGeneration;
 
-        // A fresh traversal has no inherited speaker; it is established by the first node that
-        // carries one (matching articy-js, which resets speaker at the start of a flow).
+        // A fresh traversal has no inherited speaker or entry pin; the speaker is established by
+        // the first node that carries one (matching articy-js, which resets speaker on start).
         currentSpeaker = null;
+        currentEntryPin = null;
 
         // A container carries forward flow on its input pins (tunnel-in). Explore into it
         // regardless of whether the container type is itself a pause type.
         if (hasInternalFlow(flowObj)) {
             List<Branch> all = explore(flowObj, true);
+            if (gen != pauseGeneration) {
+                return;
+            }
             present(flowObj, all, true);
         } else {
             advanceTo(flowObj, true);
         }
     }
 
+    /** Advances along the first valid branch, if one exists. */
+    public void play() {
+        for (Branch b : lastAllBranches) {
+            if (b.isValid()) {
+                advance(b);
+                return;
+            }
+        }
+    }
+
+    /** Advances along the branch at {@code branchIndex} in the current presentation list. */
+    public void play(int branchIndex) {
+        List<Branch> presented = presentation(lastAllBranches);
+        if (branchIndex >= 0 && branchIndex < presented.size()) {
+            advance(presented.get(branchIndex));
+        }
+    }
+
+    /** Clears the current cursor, speaker, entry pin, and forecasted branches. */
+    public void stop() {
+        ++pauseGeneration;
+        currentPausedObject = null;
+        currentSpeaker = null;
+        currentEntryPin = null;
+        lastAllBranches = new ArrayList<>();
+    }
+
     /**
      * Advances the flow along the specified branch, committing all side effects to the master
-     * variable state. Refuses to traverse an invalid branch (logs and no-ops).
+     * variable state. Refuses to traverse an invalid or stale branch (logs and no-ops).
      *
      * <p>Along the committed path, output-pin instruction scripts are executed and input-pin
      * condition scripts are evaluated, each exactly once, in path order. Transparent
@@ -264,45 +413,166 @@ public class ArticyFlowPlayer {
                     + describe(branch.getTargetNode()));
             return;
         }
+        if (!lastAllBranches.isEmpty() && !lastAllBranches.contains(branch)) {
+            LOG.warning("Refusing to advance a stale branch to "
+                    + describe(branch.getTargetNode()));
+            return;
+        }
 
+        long gen = ++pauseGeneration;
         List<Branch.PathItem> path = branch.getPath();
         FlowObject target = branch.getTargetNode();
-        SeenCounterStore master = database.getSeenCounters();
+        SeenCounterStore master = seenStore();
         ArticyObject speaker = currentSpeaker;
+        Pin targetEntryPin = null;
 
         for (Branch.PathItem item : path) {
-            // Output-pin instruction: side effect on exit of the previous node. It still carries
-            // the previous node's speaker, so resolve it before entering item.node.
-            if (item.outputPin != null && hasScript(item.outputPin)) {
-                ScriptContext ctx = buildContext(ownerOf(item.outputPin), false, master, speaker);
+            // Output-pin instruction: side effect on exit of the previous node. Never run an
+            // InputPin's script as an instruction when tunnelling through a container input pin.
+            if (!item.sourcePinIsInput && item.outputPin != null && hasScript(item.outputPin)) {
+                ScriptContext ctx = buildContext(ownerOf(item.outputPin), false, master, speaker, false);
                 engine.executeInstruction(item.outputPin.getScript(), masterVars, methodProvider, ctx);
+                if (gen != pauseGeneration) {
+                    return;
+                }
             }
             // Entering item.node: the speaker sticks unless this node defines its own.
             speaker = resolveSpeaker(item.node, speaker);
             // Input-pin condition: gating entry. Evaluated (not executed) to avoid re-applying
-            // it as an instruction against the live state.
+            // it as an instruction against the live state, while preserving void script calls.
             if (item.inputPin != null && hasScript(item.inputPin)) {
-                ScriptContext ctx = buildContext(item.node, false, master, speaker);
-                engine.evaluateCondition(item.inputPin.getScript(), masterVars, methodProvider, ctx);
+                ScriptContext ctx = buildContext(item.node, false, master, speaker, false);
+                boolean ok = engine.evaluateCondition(item.inputPin.getScript(), masterVars, methodProvider, ctx);
+                if (!ok) {
+                    LOG.warning("Committed branch input-pin condition evaluated false at "
+                            + describe(item.node) + " (pin 0x"
+                            + Long.toHexString(item.inputPin.getId()) + ").");
+                }
+                if (gen != pauseGeneration) {
+                    return;
+                }
             }
             // Transparent Instruction bodies fire on commit. The target's own body (if it is a
             // pausable Instruction) is handled once by advanceTo, so skip it here.
             if (item.node != target) {
                 executeNodeInstructions(item.node, masterVars, speaker);
+                if (gen != pauseGeneration) {
+                    return;
+                }
                 // Count every node the branch passes through. The target is counted by advanceTo.
                 if (item.node != null) {
                     master.increment(item.node.getId());
                 }
+            } else {
+                targetEntryPin = item.inputPin;
             }
         }
 
-        // Persist the sticky speaker resolved along the committed path before committing on target.
+        // Persist the sticky speaker and entry pin resolved along the committed path.
         currentSpeaker = speaker;
+        currentEntryPin = targetEntryPin;
         advanceTo(target, true);
+    }
+
+    /**
+     * Commits the current paused node's output-pin script(s) (index 0 if present, plus any
+     * unconnected output pins) and walks up any direct parent container exit-pin chain against
+     * committed state without moving the cursor.
+     */
+    public void finishCurrentPausedObject() {
+        FlowObject node = currentPausedObject;
+        if (node == null) {
+            return;
+        }
+        SeenCounterStore master = seenStore();
+        ArticyObject speaker = currentSpeaker;
+        List<Pin> outs = node.getOutputPins();
+        for (int i = 0; i < outs.size(); i++) {
+            Pin out = outs.get(i);
+            if ((i == 0 || out.getConnections().isEmpty()) && hasScript(out)) {
+                ScriptContext ctx = buildContext(node, false, master, speaker, false);
+                engine.executeInstruction(out.getScript(), masterVars, methodProvider, ctx);
+            }
+        }
+        if (outs.isEmpty()) {
+            return;
+        }
+        // Walk up any enclosing container exit-pin chain (bounded and cycle-safe).
+        Set<Long> visitedPins = new HashSet<>();
+        Deque<PinSpeaker> queue = new ArrayDeque<>();
+        queue.add(new PinSpeaker(outs.get(0), speaker));
+        visitedPins.add(outs.get(0).getId());
+        int stepBound = Math.max(1, exploreLimit);
+        int steps = 0;
+        while (!queue.isEmpty() && steps < stepBound) {
+            PinSpeaker cur = queue.poll();
+            for (Connection conn : cur.pin.getConnections()) {
+                if (steps >= stepBound) {
+                    break;
+                }
+                ArticyObject targetObj = database.getObject(conn.getTargetNodeId(), ArticyObject.class);
+                if (!(targetObj instanceof FlowObject)) {
+                    continue;
+                }
+                FlowObject targetNode = (FlowObject) targetObj;
+                Pin exitPin = findOutputPinById(targetNode, conn.getTargetPinId());
+                if (exitPin == null || !visitedPins.add(exitPin.getId())) {
+                    continue;
+                }
+                steps++;
+                ArticyObject containerSpeaker = resolveSpeaker(targetNode, cur.speaker);
+                if (hasScript(exitPin)) {
+                    ScriptContext ctx = buildContext(targetNode, false, master, containerSpeaker, false);
+                    engine.executeInstruction(exitPin.getScript(), masterVars, methodProvider, ctx);
+                }
+                queue.add(new PinSpeaker(exitPin, containerSpeaker));
+            }
+        }
+    }
+
+    private static final class PinSpeaker {
+        final Pin pin;
+        final ArticyObject speaker;
+
+        PinSpeaker(Pin pin, ArticyObject speaker) {
+            this.pin = pin;
+            this.speaker = speaker;
+        }
+    }
+
+    /**
+     * Passively re-forecasts branches from the current paused node without incrementing seen
+     * counters or running committed instructions, updates {@link #getAllBranches()}, and notifies
+     * {@link IArticyFlowPlayerCallbacks#onBranchesUpdated(List)}. No-op when not paused.
+     */
+    public void recalculateBranches() {
+        FlowObject node = currentPausedObject;
+        if (node == null) {
+            return;
+        }
+        long gen = pauseGeneration;
+        List<Branch> all = explore(node, hasInternalFlow(node));
+        if (gen != pauseGeneration) {
+            return;
+        }
+        lastAllBranches = all;
+        if (callbacks != null) {
+            callbacks.onBranchesUpdated(presentation(lastAllBranches));
+        }
     }
 
     public FlowObject getCurrentPausedObject() {
         return currentPausedObject;
+    }
+
+    /** Returns the input pin through which the current paused node was entered, or {@code null}. */
+    public Pin getCurrentEntryPin() {
+        return currentEntryPin;
+    }
+
+    /** Returns the id of {@link #getCurrentEntryPin()}, or {@code null} when none is set. */
+    public Long getCurrentEntryPinId() {
+        return currentEntryPin != null ? Long.valueOf(currentEntryPin.getId()) : null;
     }
 
     /**
@@ -327,36 +597,47 @@ public class ArticyFlowPlayer {
      * (which runs against a shadow clone) is performed, so the callbacks can repopulate the UI.
      */
     public void restoreState(long nodeId) {
-        restoreState(nodeId, null);
+        restoreState(nodeId, null, null);
     }
 
     /**
      * Restores the flow player to a specific node state, additionally reinstating the sticky
      * speaker verbatim.
-     *
-     * <p>The speaker is <em>inherited</em> state: a {@link DialogueFragment} defines its own, and
-     * every other node keeps whichever speaker was already in effect. That history cannot be
-     * re-derived from the restored node alone, so a save that does not carry it loses the speaker
-     * for any pause on a Hub, Dialogue or FlowFragment. Passing the saved id here restores it
-     * exactly.
-     *
-     * @param nodeId    the node to place the cursor on, or {@code -1} to clear it.
-     * @param speakerId the saved speaker's id, or {@code null} to re-derive from {@code nodeId}
-     *                  (the pre-existing behaviour, kept for saves written without a speaker).
      */
     public void restoreState(long nodeId, Long speakerId) {
+        restoreState(nodeId, speakerId, null);
+    }
+
+    /**
+     * Restores the flow player to a specific node state, additionally reinstating the sticky
+     * speaker and entry pin verbatim.
+     *
+     * @param nodeId     the node to place the cursor on, or {@code -1} to clear it.
+     * @param speakerId  the saved speaker's id, or {@code null} to re-derive from {@code nodeId}.
+     * @param entryPinId the saved entry input pin id for container nodes, or {@code null}.
+     */
+    public void restoreState(long nodeId, Long speakerId, Long entryPinId) {
+        long gen = ++pauseGeneration;
         if (nodeId == -1L) {
             currentPausedObject = null;
             currentSpeaker = null;
+            currentEntryPin = null;
             lastAllBranches = new ArrayList<>();
             return;
         }
         ArticyObject obj = database.getObject(nodeId, ArticyObject.class);
         if (!(obj instanceof FlowObject)) {
+            currentPausedObject = null;
+            currentSpeaker = null;
+            currentEntryPin = null;
+            lastAllBranches = new ArrayList<>();
+            LOG.warning("restoreState: node 0x" + Long.toHexString(nodeId)
+                    + " not found in database; cursor cleared.");
             return;
         }
         FlowObject node = (FlowObject) obj;
         currentPausedObject = node;
+        currentEntryPin = entryPinId != null ? findInputPinById(node, entryPinId.longValue()) : null;
         if (speakerId != null) {
             currentSpeaker = database.getObject(speakerId, ArticyObject.class);
         } else {
@@ -364,9 +645,17 @@ public class ArticyFlowPlayer {
             // restores to a null speaker; a dialogue fragment restores to its own speaker.
             currentSpeaker = resolveSpeaker(node, null);
         }
-        lastAllBranches = explore(node, hasInternalFlow(node));
-        callbacks.onFlowPlayerPaused(node);
-        callbacks.onBranchesUpdated(presentation(lastAllBranches));
+        List<Branch> all = explore(node, hasInternalFlow(node));
+        if (gen != pauseGeneration) {
+            return;
+        }
+        lastAllBranches = all;
+        if (callbacks != null) {
+            callbacks.onFlowPlayerPaused(node);
+            if (gen == pauseGeneration) {
+                callbacks.onBranchesUpdated(presentation(lastAllBranches));
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -374,6 +663,7 @@ public class ArticyFlowPlayer {
     // ------------------------------------------------------------------
 
     private void advanceTo(FlowObject node, boolean incrementSeen) {
+        long gen = ++pauseGeneration;
         currentPausedObject = node;
         // The committed node becomes the current node: its speaker (if any) sticks and is inherited
         // by the forecast that follows. Idempotent when advance() already resolved it.
@@ -381,33 +671,53 @@ public class ArticyFlowPlayer {
 
         boolean useInputs = hasInternalFlow(node);
 
-        if (isPausable(node)) {
-            // A pausable Instruction runs its body once here (kept off the advance path).
-            if (node instanceof Instruction) {
-                ScriptContext ctx = buildContext(node, false, database.getSeenCounters(), currentSpeaker);
-                engine.executeInstruction(((Instruction) node).getExpression(), masterVars, methodProvider, ctx);
+        // Execute Instruction bodies for both pausable and non-pausable start nodes once on entry
+        // (transparent Instructions passed along a branch are handled in advance()).
+        if (node instanceof Instruction) {
+            ScriptContext ctx = buildContext(node, false, seenStore(), currentSpeaker, false);
+            engine.executeInstruction(((Instruction) node).getExpression(), masterVars, methodProvider, ctx);
+            if (gen != pauseGeneration) {
+                return;
             }
-            commitPause(node, incrementSeen, explore(node, useInputs));
+        }
+
+        // Increment seen counter BEFORE exploring outgoing branches so once()/unseen see the
+        // node's own committed visit immediately.
+        if (incrementSeen) {
+            seenStore().increment(node.getId());
+        }
+
+        List<Branch> all = explore(node, useInputs);
+        if (gen != pauseGeneration) {
+            return;
+        }
+
+        if (isPausable(node)) {
+            commitPause(node, false, all);
         } else {
-            List<Branch> all = explore(node, useInputs);
             List<Branch> valid = validOnly(all);
             if (valid.size() == 1) {
                 lastAllBranches = all;
                 advance(valid.get(0));
             } else {
-                commitPause(node, incrementSeen, all);
+                commitPause(node, false, all);
             }
         }
     }
 
     private void commitPause(FlowObject node, boolean incrementSeen, List<Branch> all) {
+        long gen = ++pauseGeneration;
         currentPausedObject = node;
         lastAllBranches = all;
         if (incrementSeen) {
-            database.getSeenCounters().increment(node.getId());
+            seenStore().increment(node.getId());
         }
-        callbacks.onFlowPlayerPaused(node);
-        callbacks.onBranchesUpdated(presentation(all));
+        if (callbacks != null && gen == pauseGeneration) {
+            callbacks.onFlowPlayerPaused(node);
+            if (gen == pauseGeneration) {
+                callbacks.onBranchesUpdated(presentation(all));
+            }
+        }
     }
 
     /**
@@ -417,6 +727,9 @@ public class ArticyFlowPlayer {
     private void present(FlowObject node, List<Branch> all, boolean incrementSeen) {
         List<Branch> valid = validOnly(all);
         if (valid.size() == 1) {
+            if (incrementSeen) {
+                seenStore().increment(node.getId());
+            }
             lastAllBranches = all;
             advance(valid.get(0));
         } else {
@@ -437,9 +750,11 @@ public class ArticyFlowPlayer {
      */
     private List<Branch> explore(FlowObject node, boolean useInputs) {
         branchLimitWarned = false;
-        List<Branch> raw = rawExplore(node, useInputs, false);
+        exploreStepCount = 0;
+        exploreStepLimitWarned = false;
+        List<Branch> raw = rawExplore(node, useInputs, false, masterVars, seenStore());
         if (!hasValid(raw)) {
-            List<Branch> fb = rawExplore(node, useInputs, true);
+            List<Branch> fb = rawExplore(node, useInputs, true, masterVars, seenStore());
             if (hasValid(fb)) {
                 raw = fb;
             }
@@ -448,27 +763,86 @@ public class ArticyFlowPlayer {
         return raw;
     }
 
-    private List<Branch> rawExplore(FlowObject node, boolean useInputs, boolean fallbackMode) {
+    private List<Branch> rawExplore(FlowObject node, boolean useInputs, boolean fallbackMode,
+                                    ArticyVariableManager baseVars, SeenCounterStore baseSeen) {
         List<Branch> out = new ArrayList<>();
-        List<Pin> pins = useInputs ? node.getInputPins() : node.getOutputPins();
         FlowObject previousBranchingPoint = currentBranchingPoint;
         currentBranchingPoint = node;
         ObjectPropertyShadow previousObjectShadow = activeObjectShadow;
-        ObjectPropertyShadow objectShadow = new ObjectPropertyShadow();
+        ObjectPropertyShadow objectShadow = previousObjectShadow != null
+                ? previousObjectShadow
+                : new ObjectPropertyShadow();
+        int outerSavepoint = objectShadow.mark();
         activeObjectShadow = objectShadow;
+        ArticyVariableManager prevShadowVars = activeShadowVars;
+        SeenCounterStore prevShadowSeen = activeShadowSeen;
         try {
+            if (!useInputs && node instanceof Jump) {
+                ArticyVariableManager shadow = baseVars.createShadowState();
+                SeenCounterStore shadowSeen = baseSeen.createShadowState();
+                int savepoint = objectShadow.mark();
+                try {
+                    handleJump((Jump) node, shadow, shadowSeen, out,
+                            new ArrayList<Branch.PathItem>(), new HashSet<Long>(),
+                            0, fallbackMode, true, false, currentSpeaker);
+                } finally {
+                    objectShadow.rollbackTo(savepoint);
+                }
+                return out;
+            }
+            if (!useInputs && node instanceof Condition) {
+                ArticyVariableManager shadow = baseVars.createShadowState();
+                SeenCounterStore shadowSeen = baseSeen.createShadowState();
+                int savepoint = objectShadow.mark();
+                try {
+                    Condition cond = (Condition) node;
+                    activeShadowVars = shadow;
+                    activeShadowSeen = shadowSeen;
+                    ScriptContext ctx = buildContext(cond, fallbackMode, shadowSeen, currentSpeaker, true);
+                    boolean result = engine.evaluateCondition(cond.getExpression(), shadow, methodProvider, ctx);
+                    boolean condFallback = ctx.isFallbackRequested();
+                    exploreConditionOutputs(cond, result, true, condFallback, shadow, shadowSeen,
+                            out, new ArrayList<Branch.PathItem>(), new HashSet<Long>(),
+                            0, fallbackMode, currentSpeaker);
+                } finally {
+                    objectShadow.rollbackTo(savepoint);
+                }
+                return out;
+            }
+
+            List<Pin> pins;
+            if (useInputs) {
+                if (node == currentPausedObject && currentEntryPin != null
+                        && !currentEntryPin.getConnections().isEmpty()
+                        && node.getInputPins().contains(currentEntryPin)) {
+                    pins = Collections.singletonList(currentEntryPin);
+                } else {
+                    pins = node.getInputPins();
+                }
+            } else {
+                pins = node.getOutputPins();
+            }
+
             for (Pin pin : pins) {
                 if (useInputs && pin.getConnections().isEmpty()) {
                     continue;
                 }
-                ArticyVariableManager shadow = masterVars.createShadowState();
-                SeenCounterStore shadowSeen = database.getSeenCounters().createShadowState();
-                exploreFrom(pin, shadow, shadowSeen, out, new ArrayList<Branch.PathItem>(),
-                        new HashSet<Long>(), 0, fallbackMode, true, currentSpeaker);
+                ArticyVariableManager shadow = baseVars.createShadowState();
+                SeenCounterStore shadowSeen = baseSeen.createShadowState();
+                int savepoint = objectShadow.mark();
+                try {
+                    exploreFrom(pin, useInputs, false, shadow, shadowSeen, out,
+                            new ArrayList<Branch.PathItem>(), new HashSet<Long>(),
+                            0, fallbackMode, true, false, currentSpeaker);
+                } finally {
+                    objectShadow.rollbackTo(savepoint);
+                }
             }
         } finally {
-            objectShadow.rollbackAll();
+            objectShadow.rollbackTo(outerSavepoint);
             activeObjectShadow = previousObjectShadow;
+            activeShadowVars = prevShadowVars;
+            activeShadowSeen = prevShadowSeen;
             currentBranchingPoint = previousBranchingPoint;
         }
         return out;
@@ -486,17 +860,30 @@ public class ArticyFlowPlayer {
         if (!(branchingPoint instanceof FlowObject)) {
             return false;
         }
-        if (!fallbackResolutionInProgress.add(branchingPoint.getId())) {
+        FlowObject bpFlow = (FlowObject) branchingPoint;
+        boolean addedCurrentBp = false;
+        if (currentBranchingPoint != null) {
+            addedCurrentBp = fallbackResolutionInProgress.add(currentBranchingPoint.getId());
+        }
+        if (!fallbackResolutionInProgress.add(bpFlow.getId())) {
+            if (addedCurrentBp) {
+                fallbackResolutionInProgress.remove(currentBranchingPoint.getId());
+            }
             return false;
         }
         try {
-            return hasValid(rawExplore((FlowObject) branchingPoint, false, false));
+            ArticyVariableManager baseVars = activeShadowVars != null ? activeShadowVars : masterVars;
+            SeenCounterStore baseSeen = activeShadowSeen != null ? activeShadowSeen : seenStore();
+            return hasValid(rawExplore(bpFlow, hasInternalFlow(bpFlow), false, baseVars, baseSeen));
         } catch (RuntimeException e) {
             LOG.warning("fallback(ref) could not evaluate branching point 0x"
-                    + Long.toHexString(branchingPoint.getId()) + ": " + e);
+                    + Long.toHexString(bpFlow.getId()) + ": " + e);
             return false;
         } finally {
-            fallbackResolutionInProgress.remove(branchingPoint.getId());
+            fallbackResolutionInProgress.remove(bpFlow.getId());
+            if (addedCurrentBp) {
+                fallbackResolutionInProgress.remove(currentBranchingPoint.getId());
+            }
         }
     }
 
@@ -504,10 +891,12 @@ public class ArticyFlowPlayer {
      * Recursively explores forward from {@code sourcePin}. Each connection (each sibling branch)
      * receives its own shadow clone so siblings cannot contaminate one another.
      */
-    private void exploreFrom(Pin sourcePin, ArticyVariableManager shadowVars, SeenCounterStore shadowSeen,
+    private void exploreFrom(Pin sourcePin, boolean sourcePinIsInput,
+                             boolean sourceScriptAlreadyEvaluated,
+                             ArticyVariableManager shadowVars, SeenCounterStore shadowSeen,
                              List<Branch> branches, List<Branch.PathItem> currentPath,
-                             Set<Long> pathPins, int depth, boolean fallbackMode, boolean pathValid,
-                             ArticyObject speaker) {
+                             Set<Long> pathPins, int depth, boolean fallbackMode,
+                             boolean pathValid, boolean pathFallback, ArticyObject speaker) {
         if (sourcePin == null) {
             return;
         }
@@ -516,18 +905,39 @@ public class ArticyFlowPlayer {
                     + Long.toHexString(sourcePin.getId()) + "; aborting this descent.");
             return;
         }
-        if (branchLimitReached(branches)) {
+        if (branchLimitReached(branches) || exploreStepLimitReached()) {
             return;
         }
         // Per-path cycle detection: a pin already on the current DFS path closes the loop.
         if (!pathPins.add(sourcePin.getId())) {
             return;
         }
+        ArticyVariableManager prevShadowVars = activeShadowVars;
+        SeenCounterStore prevShadowSeen = activeShadowSeen;
+        activeShadowVars = shadowVars;
+        activeShadowSeen = shadowSeen;
         try {
-            // Output-pin instruction (side effect) applies to this shadow before siblings fork.
-            if (hasScript(sourcePin)) {
-                ScriptContext ctx = buildContext(ownerOf(sourcePin), fallbackMode, shadowSeen, speaker);
-                engine.executeInstruction(sourcePin.getScript(), shadowVars, methodProvider, ctx);
+            boolean curValid = pathValid;
+            boolean curFallback = pathFallback;
+            if (sourcePinIsInput) {
+                // InputPin script is a gating condition, never an instruction. Skip if already
+                // evaluated during transparent container tunnel-in.
+                if (!sourceScriptAlreadyEvaluated && hasScript(sourcePin)) {
+                    ScriptContext ctx = buildContext(ownerOf(sourcePin), fallbackMode, shadowSeen, speaker, true);
+                    boolean ok = engine.evaluateCondition(sourcePin.getScript(), shadowVars, methodProvider, ctx);
+                    if (ctx.isFallbackRequested()) {
+                        curFallback = true;
+                    }
+                    if (!ok) {
+                        curValid = false;
+                    }
+                }
+            } else {
+                // Output-pin instruction (side effect) applies to this shadow before siblings fork.
+                if (hasScript(sourcePin)) {
+                    ScriptContext ctx = buildContext(ownerOf(sourcePin), fallbackMode, shadowSeen, speaker, true);
+                    engine.executeInstruction(sourcePin.getScript(), shadowVars, methodProvider, ctx);
+                }
             }
 
             for (Connection conn : sourcePin.getConnections()) {
@@ -540,8 +950,9 @@ public class ArticyFlowPlayer {
                 // Object properties are shared, so isolate siblings with a savepoint instead.
                 int savepoint = activeObjectShadow != null ? activeObjectShadow.mark() : 0;
                 try {
-                    handleConnection(sourcePin, conn, connVars, connSeen, branches, currentPath,
-                            pathPins, depth, fallbackMode, pathValid, speaker);
+                    handleConnection(sourcePin, sourcePinIsInput, conn, connVars, connSeen,
+                            branches, currentPath, pathPins, depth, fallbackMode,
+                            curValid, curFallback, speaker);
                 } finally {
                     if (activeObjectShadow != null) {
                         activeObjectShadow.rollbackTo(savepoint);
@@ -549,35 +960,41 @@ public class ArticyFlowPlayer {
                 }
             }
         } finally {
+            activeShadowVars = prevShadowVars;
+            activeShadowSeen = prevShadowSeen;
             pathPins.remove(sourcePin.getId());
         }
     }
 
-    private void handleConnection(Pin sourcePin, Connection conn, ArticyVariableManager shadowVars,
-                                  SeenCounterStore shadowSeen, List<Branch> branches, List<Branch.PathItem> currentPath,
-                                  Set<Long> pathPins, int depth, boolean fallbackMode, boolean pathValid,
-                                  ArticyObject speaker) {
+    private void handleConnection(Pin sourcePin, boolean sourcePinIsInput, Connection conn,
+                                  ArticyVariableManager shadowVars, SeenCounterStore shadowSeen,
+                                  List<Branch> branches, List<Branch.PathItem> currentPath,
+                                  Set<Long> pathPins, int depth, boolean fallbackMode,
+                                  boolean pathValid, boolean pathFallback, ArticyObject speaker) {
         ArticyObject targetObj = database.getObject(conn.getTargetNodeId(), ArticyObject.class);
         if (!(targetObj instanceof FlowObject)) {
             return;
         }
         FlowObject targetNode = (FlowObject) targetObj;
 
-        Pin inputPin = null;
-        Pin exitPin = null;
-        for (Pin p : targetNode.getInputPins()) {
-            if (p.getId() == conn.getTargetPinId()) {
-                inputPin = p;
-                break;
-            }
-        }
-        if (inputPin == null) {
-            for (Pin p : targetNode.getOutputPins()) {
-                if (p.getId() == conn.getTargetPinId()) {
-                    exitPin = p;
-                    break;
-                }
-            }
+        Pin inputPin = findInputPinById(targetNode, conn.getTargetPinId());
+        Pin exitPin = inputPin == null ? findOutputPinById(targetNode, conn.getTargetPinId()) : null;
+
+        enterNode(targetNode, sourcePin, inputPin, exitPin, conn, sourcePinIsInput,
+                shadowVars, shadowSeen, branches, currentPath, pathPins,
+                depth, fallbackMode, pathValid, pathFallback, speaker);
+    }
+
+    private void enterNode(FlowObject targetNode, Pin sourcePin, Pin inputPin, Pin exitPin,
+                           Connection conn, boolean sourcePinIsInput,
+                           ArticyVariableManager shadowVars, SeenCounterStore shadowSeen,
+                           List<Branch> branches, List<Branch.PathItem> currentPath,
+                           Set<Long> pathPins, int depth, boolean fallbackMode,
+                           boolean pathValid, boolean pathFallback, ArticyObject speaker) {
+        if (depth > exploreLimit) {
+            LOG.warning("ExploreLimit (" + exploreLimit + ") exceeded entering "
+                    + describe(targetNode) + "; aborting this descent.");
+            return;
         }
 
         // Entering targetNode: the speaker sticks unless this node defines its own. This resolved
@@ -585,108 +1002,165 @@ public class ArticyFlowPlayer {
         ArticyObject nodeSpeaker = resolveSpeaker(targetNode, speaker);
 
         boolean branchValid = pathValid;
-        boolean branchFallback = false;
+        boolean branchFallback = pathFallback;
 
-        // Evaluate the input-pin condition (gating entry). A failure marks the path invalid but
-        // exploration continues, so a UI can still see (and grey out) the unavailable option.
-        if (inputPin != null && hasScript(inputPin)) {
-            ScriptContext ctx = buildContext(targetNode, fallbackMode, shadowSeen, speaker);
-            boolean ok = engine.evaluateCondition(inputPin.getScript(), shadowVars, methodProvider, ctx);
-            if (ctx.isFallbackRequested()) {
-                branchFallback = true;
-            }
-            if (!ok) {
-                branchValid = false;
-            }
-        }
-
-        if (isPausable(targetNode)) {
-            List<Branch.PathItem> finalPath = new ArrayList<>(currentPath);
-            finalPath.add(new Branch.PathItem(targetNode, sourcePin, inputPin));
-            Branch b = new Branch(targetNode, finalPath);
-            b.setValid(branchValid);
-            b.setFallback(branchFallback);
-            branches.add(b);
+        // Check container exit BEFORE isPausable so leaving a pausable container via one of its
+        // OutputPins never pauses on the container itself and never treats exitPin as an inputPin.
+        if (exitPin != null) {
+            List<Branch.PathItem> nextPath = new ArrayList<>(currentPath);
+            nextPath.add(new Branch.PathItem(targetNode, sourcePin, null, conn, sourcePinIsInput));
+            shadowSeen.increment(targetNode.getId());
+            exploreFrom(exitPin, false, false, shadowVars, shadowSeen, branches, nextPath,
+                    pathPins, depth + 1, fallbackMode, branchValid, branchFallback, nodeSpeaker);
             return;
         }
 
-        // Transparent node: keep exploring, propagating the accumulated validity.
-        List<Branch.PathItem> nextPath = new ArrayList<>(currentPath);
-        nextPath.add(new Branch.PathItem(targetNode, sourcePin, inputPin != null ? inputPin : exitPin));
-
-        if (exitPin != null) {
-            // Tunnelling OUT of a container via one of its output pins.
-            exploreFrom(exitPin, shadowVars, shadowSeen, branches, nextPath, pathPins, depth + 1, fallbackMode, branchValid, nodeSpeaker);
-
-        } else if (inputPin != null && !inputPin.getConnections().isEmpty()) {
-            // Tunnelling IN to a container via its input pin.
-            exploreFrom(inputPin, shadowVars, shadowSeen, branches, nextPath, pathPins, depth + 1, fallbackMode, branchValid, nodeSpeaker);
-
-        } else if (targetNode instanceof Jump) {
-            handleJump((Jump) targetNode, shadowVars, shadowSeen, branches, nextPath, pathPins, depth, fallbackMode, branchValid, nodeSpeaker);
-
-        } else if (targetNode instanceof Condition) {
-            Condition cond = (Condition) targetNode;
-            ScriptContext ctx = buildContext(cond, fallbackMode, shadowSeen, speaker);
-            boolean result = engine.evaluateCondition(cond.getExpression(), shadowVars, methodProvider, ctx);
-            int pinIndex = result ? 0 : 1;
-            if (targetNode.getOutputPins().size() > pinIndex) {
-                exploreFrom(targetNode.getOutputPins().get(pinIndex), shadowVars, shadowSeen, branches, nextPath,
-                        pathPins, depth + 1, fallbackMode, branchValid, nodeSpeaker);
+        ArticyVariableManager prevShadowVars = activeShadowVars;
+        SeenCounterStore prevShadowSeen = activeShadowSeen;
+        activeShadowVars = shadowVars;
+        activeShadowSeen = shadowSeen;
+        try {
+            // Evaluate the input-pin condition (gating entry). A failure marks the path invalid but
+            // exploration continues, so a UI can still see (and grey out) the unavailable option.
+            if (inputPin != null && hasScript(inputPin)) {
+                ScriptContext ctx = buildContext(targetNode, fallbackMode, shadowSeen, speaker, true);
+                boolean ok = engine.evaluateCondition(inputPin.getScript(), shadowVars, methodProvider, ctx);
+                if (ctx.isFallbackRequested()) {
+                    branchFallback = true;
+                }
+                if (!ok) {
+                    branchValid = false;
+                }
             }
 
-        } else if (targetNode instanceof Instruction) {
-            Instruction instr = (Instruction) targetNode;
-            ScriptContext ctx = buildContext(instr, fallbackMode, shadowSeen, speaker);
-            engine.executeInstruction(instr.getExpression(), shadowVars, methodProvider, ctx);
-            for (Pin out : targetNode.getOutputPins()) {
-                exploreFrom(out, shadowVars, shadowSeen, branches, nextPath, pathPins, depth + 1, fallbackMode, branchValid, nodeSpeaker);
+            if (isPausable(targetNode)) {
+                List<Branch.PathItem> finalPath = new ArrayList<>(currentPath);
+                finalPath.add(new Branch.PathItem(targetNode, sourcePin, inputPin, conn, sourcePinIsInput));
+                Branch b = new Branch(targetNode, finalPath);
+                b.setValid(branchValid);
+                b.setFallback(branchFallback);
+                branches.add(b);
+                return;
             }
 
+            // Transparent node: propagate accumulated validity and fallback flags. Evaluate
+            // Condition/Instruction expressions BEFORE incrementing shadowSeen so once()/unseen
+            // inside this node see its pre-visit count (matching advance() commit order).
+            List<Branch.PathItem> nextPath = new ArrayList<>(currentPath);
+            nextPath.add(new Branch.PathItem(targetNode, sourcePin, inputPin, conn, sourcePinIsInput));
+
+            if (inputPin != null && !inputPin.getConnections().isEmpty()) {
+                // Tunnelling IN to a transparent container via its input pin; script already evaluated.
+                shadowSeen.increment(targetNode.getId());
+                exploreFrom(inputPin, true, true, shadowVars, shadowSeen, branches, nextPath,
+                        pathPins, depth + 1, fallbackMode, branchValid, branchFallback, nodeSpeaker);
+
+            } else if (targetNode instanceof Jump) {
+                shadowSeen.increment(targetNode.getId());
+                handleJump((Jump) targetNode, shadowVars, shadowSeen, branches, nextPath,
+                        pathPins, depth, fallbackMode, branchValid, branchFallback, nodeSpeaker);
+
+            } else if (targetNode instanceof Condition) {
+                Condition cond = (Condition) targetNode;
+                ScriptContext ctx = buildContext(cond, fallbackMode, shadowSeen, speaker, true);
+                boolean result = engine.evaluateCondition(cond.getExpression(), shadowVars, methodProvider, ctx);
+                boolean condFallback = branchFallback || ctx.isFallbackRequested();
+                shadowSeen.increment(targetNode.getId());
+                exploreConditionOutputs(cond, result, branchValid, condFallback, shadowVars, shadowSeen,
+                        branches, nextPath, pathPins, depth + 1, fallbackMode, nodeSpeaker);
+
+            } else if (targetNode instanceof Instruction) {
+                Instruction instr = (Instruction) targetNode;
+                ScriptContext ctx = buildContext(instr, fallbackMode, shadowSeen, speaker, true);
+                engine.executeInstruction(instr.getExpression(), shadowVars, methodProvider, ctx);
+                shadowSeen.increment(targetNode.getId());
+                for (Pin out : targetNode.getOutputPins()) {
+                    exploreOutputPinIsolated(out, shadowVars, shadowSeen, branches, nextPath,
+                            pathPins, depth + 1, fallbackMode, branchValid, branchFallback, nodeSpeaker);
+                }
+
+            } else {
+                // Hub, or any other transparent node: explore all output pins with sibling isolation.
+                shadowSeen.increment(targetNode.getId());
+                for (Pin out : targetNode.getOutputPins()) {
+                    exploreOutputPinIsolated(out, shadowVars, shadowSeen, branches, nextPath,
+                            pathPins, depth + 1, fallbackMode, branchValid, branchFallback, nodeSpeaker);
+                }
+            }
+        } finally {
+            activeShadowVars = prevShadowVars;
+            activeShadowSeen = prevShadowSeen;
+        }
+    }
+
+    private void exploreConditionOutputs(Condition cond, boolean result, boolean branchValid,
+                                         boolean condFallback, ArticyVariableManager shadowVars,
+                                         SeenCounterStore shadowSeen, List<Branch> branches,
+                                         List<Branch.PathItem> nextPath, Set<Long> pathPins,
+                                         int depth, boolean fallbackMode, ArticyObject nodeSpeaker) {
+        List<Pin> outs = cond.getOutputPins();
+        if (keepInvalidBranches) {
+            if (outs.size() > 0) {
+                exploreOutputPinIsolated(outs.get(0), shadowVars, shadowSeen, branches, nextPath,
+                        pathPins, depth, fallbackMode, branchValid && result, condFallback, nodeSpeaker);
+            }
+            if (outs.size() > 1) {
+                exploreOutputPinIsolated(outs.get(1), shadowVars, shadowSeen, branches, nextPath,
+                        pathPins, depth, fallbackMode, branchValid && !result, condFallback, nodeSpeaker);
+            }
         } else {
-            // Hub, or any other transparent node: explore all output pins.
-            for (Pin out : targetNode.getOutputPins()) {
-                exploreFrom(out, shadowVars, shadowSeen, branches, nextPath, pathPins, depth + 1, fallbackMode, branchValid, nodeSpeaker);
+            int pinIndex = result ? 0 : 1;
+            if (outs.size() > pinIndex) {
+                exploreOutputPinIsolated(outs.get(pinIndex), shadowVars, shadowSeen, branches, nextPath,
+                        pathPins, depth, fallbackMode, branchValid, condFallback, nodeSpeaker);
             }
         }
     }
 
-    private void handleJump(Jump jump, ArticyVariableManager shadowVars, SeenCounterStore shadowSeen, List<Branch> branches,
-                            List<Branch.PathItem> nextPath, Set<Long> pathPins, int depth,
-                            boolean fallbackMode, boolean pathValid, ArticyObject speaker) {
+    private void exploreOutputPinIsolated(Pin outPin, ArticyVariableManager shadowVars,
+                                          SeenCounterStore shadowSeen, List<Branch> branches,
+                                          List<Branch.PathItem> nextPath, Set<Long> pathPins,
+                                          int depth, boolean fallbackMode, boolean branchValid,
+                                          boolean branchFallback, ArticyObject nodeSpeaker) {
+        ArticyVariableManager outVars = shadowVars.createShadowState();
+        SeenCounterStore outSeen = shadowSeen.createShadowState();
+        int savepoint = activeObjectShadow != null ? activeObjectShadow.mark() : 0;
+        try {
+            exploreFrom(outPin, false, false, outVars, outSeen, branches, nextPath,
+                    pathPins, depth, fallbackMode, branchValid, branchFallback, nodeSpeaker);
+        } finally {
+            if (activeObjectShadow != null) {
+                activeObjectShadow.rollbackTo(savepoint);
+            }
+        }
+    }
+
+    private void handleJump(Jump jump, ArticyVariableManager shadowVars, SeenCounterStore shadowSeen,
+                            List<Branch> branches, List<Branch.PathItem> nextPath,
+                            Set<Long> pathPins, int depth, boolean fallbackMode,
+                            boolean pathValid, boolean pathFallback, ArticyObject speaker) {
         ArticyObject jumpTarget = database.getObject(jump.getTargetId(), ArticyObject.class);
         if (!(jumpTarget instanceof FlowObject)) {
             return;
         }
         FlowObject jumpFlowTarget = (FlowObject) jumpTarget;
-        Pin targetPin = findPinById(jumpFlowTarget, jump.getTargetPinId());
-        ArticyObject nodeSpeaker = resolveSpeaker(jumpFlowTarget, speaker);
-
-        if (targetPin != null && !targetPin.getConnections().isEmpty()) {
-            // Target pin has forward connections (e.g. a container tunnel-in): follow them.
-            exploreFrom(targetPin, shadowVars, shadowSeen, branches, nextPath, pathPins, depth + 1, fallbackMode, pathValid, nodeSpeaker);
-            return;
-        }
-
-        boolean branchValid = pathValid;
-        if (targetPin != null && hasScript(targetPin)) {
-            ScriptContext ctx = buildContext(jumpFlowTarget, fallbackMode, shadowSeen, speaker);
-            if (!engine.evaluateCondition(targetPin.getScript(), shadowVars, methodProvider, ctx)) {
-                branchValid = false;
+        long targetPinId = jump.getTargetPinId();
+        Pin targetInputPin = null;
+        Pin targetExitPin = null;
+        if (targetPinId == 0L) {
+            if (!jumpFlowTarget.getInputPins().isEmpty()) {
+                targetInputPin = jumpFlowTarget.getInputPins().get(0);
             }
-        }
-
-        if (isPausable(jumpFlowTarget)) {
-            List<Branch.PathItem> finalPath = new ArrayList<>(nextPath);
-            finalPath.add(new Branch.PathItem(jumpFlowTarget, null, targetPin));
-            Branch b = new Branch(jumpFlowTarget, finalPath);
-            b.setValid(branchValid);
-            branches.add(b);
         } else {
-            for (Pin out : jumpFlowTarget.getOutputPins()) {
-                exploreFrom(out, shadowVars, shadowSeen, branches, nextPath, pathPins, depth + 1, fallbackMode, branchValid, nodeSpeaker);
+            targetInputPin = findInputPinById(jumpFlowTarget, targetPinId);
+            if (targetInputPin == null) {
+                targetExitPin = findOutputPinById(jumpFlowTarget, targetPinId);
             }
         }
+
+        enterNode(jumpFlowTarget, null, targetInputPin, targetExitPin, null, false,
+                shadowVars, shadowSeen, branches, nextPath, pathPins,
+                depth + 1, fallbackMode, pathValid, pathFallback, speaker);
     }
 
     // ------------------------------------------------------------------
@@ -714,15 +1188,19 @@ public class ArticyFlowPlayer {
 
     private void executeNodeInstructions(FlowObject node, ArticyVariableManager vars, ArticyObject speaker) {
         if (node instanceof Instruction) {
-            ScriptContext ctx = buildContext(node, false, database.getSeenCounters(), speaker);
+            ScriptContext ctx = buildContext(node, false, seenStore(), speaker, false);
             engine.executeInstruction(((Instruction) node).getExpression(), vars, methodProvider, ctx);
         }
     }
 
-    private Pin findPinById(FlowObject node, long pinId) {
+    private Pin findInputPinById(FlowObject node, long pinId) {
         for (Pin p : node.getInputPins()) {
             if (p.getId() == pinId) return p;
         }
+        return null;
+    }
+
+    private Pin findOutputPinById(FlowObject node, long pinId) {
         for (Pin p : node.getOutputPins()) {
             if (p.getId() == pinId) return p;
         }
@@ -743,17 +1221,12 @@ public class ArticyFlowPlayer {
      * Builds a per-evaluation {@link ScriptContext} carrying self, a sticky speaker, unseen and
      * fallback mode, backed by the supplied seen-counter {@code store}.
      *
-     * <p>The {@code store} is the master store on a committed evaluation and a per-branch shadow
-     * during forecasting, so that {@code unseen}/{@code once()} reads see committed values while
-     * {@code setSeenCounter}/{@code resetAllSeenCounters} writes on a merely-explored branch are
-     * discarded. The engine reads the store back off this context, so the isolation is scoped to the
-     * single evaluation rather than to any shared mutable engine state.
-     *
-     * <p>{@code inheritedSpeaker} is the speaker in effect at the previous node; it persists onto
-     * this node unless {@code self} defines its own (see {@link #resolveSpeaker}).
+     * @param isExploration {@code true} during forecasting (attaches {@code fallbackResolver});
+     *                      {@code false} during commit (no speculative re-exploration).
      */
     private ScriptContext buildContext(FlowObject self, boolean fallbackMode,
-                                       SeenCounterStore store, ArticyObject inheritedSpeaker) {
+                                       SeenCounterStore store, ArticyObject inheritedSpeaker,
+                                       boolean isExploration) {
         ScriptContext ctx = new ScriptContext(database, store);
         ctx.setSelf(self);
         ctx.setSpeaker(resolveSpeaker(self, inheritedSpeaker));
@@ -763,12 +1236,14 @@ public class ArticyFlowPlayer {
         ctx.setFallbackMode(fallbackMode);
         ctx.setBranchingPoint(currentBranchingPoint);
         ctx.setObjectShadow(activeObjectShadow);
-        ctx.setFallbackResolver(new ScriptContext.IFallbackResolver() {
-            @Override
-            public boolean hasValidNonFallbackBranch(ArticyObject branchingPoint) {
-                return resolveHasValidNonFallbackBranch(branchingPoint);
-            }
-        });
+        if (isExploration) {
+            ctx.setFallbackResolver(new ScriptContext.IFallbackResolver() {
+                @Override
+                public boolean hasValidNonFallbackBranch(ArticyObject branchingPoint) {
+                    return resolveHasValidNonFallbackBranch(branchingPoint);
+                }
+            });
+        }
         return ctx;
     }
 
@@ -809,22 +1284,32 @@ public class ArticyFlowPlayer {
     }
 
     /**
-     * Sorts branches by target node canvas position (X then Y, left→right / top→bottom), with a
-     * deterministic tie-break on the target id, then assigns each branch its presentation index.
+     * Sorts branches according to {@link #getBranchOrdering()} and assigns each branch its
+     * presentation index.
      */
     private void sortAndIndex(List<Branch> branches) {
-        Collections.sort(branches, new Comparator<Branch>() {
-            @Override
-            public int compare(Branch a, Branch b) {
-                FlowObject ta = a.getTargetNode();
-                FlowObject tb = b.getTargetNode();
-                int cmp = Double.compare(ta.getPositionX(), tb.getPositionX());
-                if (cmp != 0) return cmp;
-                cmp = Double.compare(ta.getPositionY(), tb.getPositionY());
-                if (cmp != 0) return cmp;
-                return Long.compare(ta.getId(), tb.getId());
-            }
-        });
+        if (branchOrdering != BranchOrdering.PIN_AND_CONNECTION_ORDER) {
+            final boolean yFirst = (branchOrdering == BranchOrdering.POSITION_YX);
+            Collections.sort(branches, new Comparator<Branch>() {
+                @Override
+                public int compare(Branch a, Branch b) {
+                    FlowObject ta = a.getTargetNode();
+                    FlowObject tb = b.getTargetNode();
+                    if (ta == tb) return 0;
+                    if (ta == null) return 1;
+                    if (tb == null) return -1;
+                    int cmp = yFirst
+                            ? Double.compare(ta.getPositionY(), tb.getPositionY())
+                            : Double.compare(ta.getPositionX(), tb.getPositionX());
+                    if (cmp != 0) return cmp;
+                    cmp = yFirst
+                            ? Double.compare(ta.getPositionX(), tb.getPositionX())
+                            : Double.compare(ta.getPositionY(), tb.getPositionY());
+                    if (cmp != 0) return cmp;
+                    return Long.compare(ta.getId(), tb.getId());
+                }
+            });
+        }
         for (int i = 0; i < branches.size(); i++) {
             branches.get(i).setIndex(i);
         }

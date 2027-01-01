@@ -4,6 +4,7 @@ import com.articy.runtime.logic.ArticyVariableManager;
 import com.articy.runtime.logic.ExpressoEngine;
 import com.articy.runtime.logic.IScriptMethodProvider;
 import java.io.IOException;
+import java.util.logging.Logger;
 
 /**
  * Central entry point for the Articy runtime.
@@ -18,7 +19,9 @@ import java.io.IOException;
 public class ArticyRuntime {
 
     /** Current version of the Articy Java Runtime library. */
-    public static final String VERSION = "1.1.0";
+    public static final String VERSION = "1.0.0";
+
+    private static final Logger LOG = Logger.getLogger(ArticyRuntime.class.getName());
 
     private static ArticySession defaultSession;
 
@@ -51,9 +54,9 @@ public class ArticyRuntime {
      * @throws IOException If loading fails.
      */
     public static ArticyDatabase initialize(String exportDir, IScriptMethodProvider methodProvider) throws IOException {
-        System.out.println("[ArticyRuntime v" + VERSION + "] Initializing from directory: " + exportDir);
+        LOG.info("[ArticyRuntime v" + VERSION + "] Initializing from directory: " + exportDir);
         defaultSession = ArticySession.fromDirectory(exportDir, methodProvider);
-        System.out.println("[ArticyRuntime v" + VERSION + "] Initialization complete.");
+        LOG.info("[ArticyRuntime v" + VERSION + "] Initialization complete.");
         return defaultSession.getDatabase();
     }
 
@@ -66,9 +69,9 @@ public class ArticyRuntime {
      * @throws IOException If loading fails.
      */
     public static ArticyDatabase initializeFromArchive(String archivePath, IScriptMethodProvider methodProvider) throws IOException {
-        System.out.println("[ArticyRuntime v" + VERSION + "] Initializing from archive: " + archivePath);
+        LOG.info("[ArticyRuntime v" + VERSION + "] Initializing from archive: " + archivePath);
         defaultSession = ArticySession.fromArchive(archivePath, methodProvider);
-        System.out.println("[ArticyRuntime v" + VERSION + "] Initialization complete.");
+        LOG.info("[ArticyRuntime v" + VERSION + "] Initialization complete.");
         return defaultSession.getDatabase();
     }
 

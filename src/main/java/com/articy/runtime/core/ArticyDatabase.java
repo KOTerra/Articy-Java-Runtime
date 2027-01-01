@@ -117,6 +117,14 @@ public class ArticyDatabase {
         return null;
     }
 
+    /**
+     * Retrieves the object for hexadecimal {@code hexId} at {@code instanceId}. Instance {@code 0}
+     * (or negative) resolves to the base object; a positive id resolves to a clone.
+     */
+    public <T extends ArticyObject> T getObject(String hexId, int instanceId, Class<T> type) {
+        return getObject(parseHexId(hexId), instanceId, type);
+    }
+
     /** Instance-aware lookup by technical name. See {@link #getObject(long, int, Class)}. */
     public <T extends ArticyObject> T getObjectByTechnicalName(String technicalName, int instanceId, Class<T> type) {
         Long id = technicalNameIndex.get(technicalName);
@@ -244,7 +252,14 @@ public class ArticyDatabase {
             return false;
         }
         Map<Integer, ArticyObject> clones = cloneRegistry.get(id);
-        return clones != null && clones.remove(instanceId) != null;
+        if (clones == null) {
+            return false;
+        }
+        boolean removed = clones.remove(instanceId) != null;
+        if (clones.isEmpty()) {
+            cloneRegistry.remove(id, clones);
+        }
+        return removed;
     }
 
     /** Technical-name variant of {@link #removeClone(long, int)}. */
@@ -331,12 +346,17 @@ public class ArticyDatabase {
     }
 
     /**
-     * Reapplies a diff produced by {@link #collectObjectState()}: recreates any missing clones first
-     * (via {@link #getOrClone(long, int)}), then writes each recorded property back onto the base or
-     * clone. Unknown object ids are skipped. Properties are re-flagged as mutated so a subsequent
-     * save round-trips them again.
+     * Reapplies a diff produced by {@link #collectObjectState()}: first reverts all runtime
+     * mutations on base objects and clears all live clones so loading an earlier save into a live
+     * session leaves no stale state, then recreates clones from {@code entries} and writes each
+     * recorded property back. Unknown object ids are skipped. Properties are re-flagged as mutated
+     * so a subsequent save round-trips them again.
      */
     public void applyObjectState(List<ArticySaveState.ObjectStateEntry> entries) {
+        for (ArticyObject obj : objectRegistry.values()) {
+            obj.revertMutatedProperties();
+        }
+        cloneRegistry.clear();
         if (entries == null) {
             return;
         }
@@ -429,6 +449,11 @@ public class ArticyDatabase {
 
     public Map<String, ObjectDefinition> getDefinitions() {
         return definitions;
+    }
+
+    /** Returns an unmodifiable view of all registered object definitions. */
+    public Collection<ObjectDefinition> getAllDefinitions() {
+        return Collections.unmodifiableCollection(definitions.values());
     }
 
     // --- script methods ---
