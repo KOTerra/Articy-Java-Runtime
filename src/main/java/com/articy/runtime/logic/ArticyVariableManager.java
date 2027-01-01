@@ -1,8 +1,11 @@
 package com.articy.runtime.logic;
 
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.logging.Level;
@@ -49,7 +52,7 @@ public class ArticyVariableManager {
      */
     private final Map<String, Map<String, String>> variableDescriptions;
     private final boolean isShadowState;
-    private boolean isDirty = false;
+    private volatile boolean isDirty = false;
 
     private static final Logger LOG = Logger.getLogger(ArticyVariableManager.class.getName());
 
@@ -208,7 +211,7 @@ public class ArticyVariableManager {
                         default:        valid = true; break;
                     }
                     if (!valid) {
-                        System.err.println("[ArticyRuntime] Type mismatch for variable "
+                        LOG.warning("[ArticyRuntime] Type mismatch for variable "
                                 + set + "." + var
                                 + ": expected " + expectedType
                                 + ", got " + value.getClass().getSimpleName()
@@ -290,6 +293,40 @@ public class ArticyVariableManager {
         return list != null && list.remove(listener);
     }
 
+    /**
+     * Removes a previously registered targeted listener using a combined
+     * {@code "Namespace.Variable"} key.
+     */
+    public void removeVariableChangeListener(String setDotVar, IVariableChangeListener listener) {
+        if (setDotVar == null || listener == null) {
+            return;
+        }
+        int dot = setDotVar.indexOf('.');
+        if (dot <= 0 || dot == setDotVar.length() - 1) {
+            return;
+        }
+        removeVariableChangeListener(setDotVar.substring(0, dot),
+                setDotVar.substring(dot + 1), listener);
+    }
+
+    /**
+     * Resets every declared variable back to its declared default value.
+     * On a live (non-shadow) manager, each variable whose value actually changes emits a change
+     * notification and marks the manager dirty.
+     */
+    public void resetAllVariables() {
+        for (Map.Entry<String, Map<String, Object>> setEntry : variableDefaults.entrySet()) {
+            String set = setEntry.getKey();
+            Map<String, Object> defaults = setEntry.getValue();
+            if (defaults == null) {
+                continue;
+            }
+            for (Map.Entry<String, Object> varEntry : defaults.entrySet()) {
+                setVariable(set, varEntry.getKey(), varEntry.getValue());
+            }
+        }
+    }
+
     private static String targetKey(String set, String var) {
         return set + "." + var;
     }
@@ -340,7 +377,15 @@ public class ArticyVariableManager {
      * hosts can refresh everything variable-derived in one pass. Shadow states stay silent.
      */
     public void restoreState(Map<String, Map<String, Object>> state) {
-        this.variableSets.clear();
+        // Build the new state seeded with declared defaults so variables added after a save was
+        // created retain their defaults instead of disappearing.
+        Map<String, Map<String, Object>> nextSets = new ConcurrentHashMap<>();
+        for (Map.Entry<String, Map<String, Object>> defEntry : variableDefaults.entrySet()) {
+            Map<String, Object> defs = defEntry.getValue();
+            if (defs != null) {
+                nextSets.put(defEntry.getKey(), new ConcurrentHashMap<>(defs));
+            }
+        }
         if (state != null) {
             for (Map.Entry<String, Map<String, Object>> entry : state.entrySet()) {
                 Map<String, Object> src = entry.getValue();
@@ -348,36 +393,73 @@ public class ArticyVariableManager {
                     continue;
                 }
                 String set = entry.getKey();
-                // Copy value-by-value so a JSON null (from a foreign/hand-edited save) is resolved
-                // to the variable's declared default instead of throwing when inserted into the
-                // null-hostile ConcurrentHashMap.
-                Map<String, Object> dst = new ConcurrentHashMap<>();
+                Map<String, Object> dst = nextSets.computeIfAbsent(set, k -> new ConcurrentHashMap<>());
+                Map<String, String> setTypes = variableTypes.get(set);
                 for (Map.Entry<String, Object> e : src.entrySet()) {
+                    String var = e.getKey();
                     Object value = e.getValue();
                     if (value == null) {
-                        value = resolveNullReplacement(set, e.getKey());
+                        value = resolveNullReplacement(set, var);
                         if (value == null) {
                             LOG.warning("[ArticyRuntime] Null value for undeclared variable "
-                                    + set + "." + e.getKey() + " in restored state — omitted.");
+                                    + set + "." + var + " in restored state — omitted.");
                             continue;
                         }
+                    } else if (setTypes != null) {
+                        String expectedType = setTypes.get(var);
+                        if (expectedType != null) {
+                            if ("Integer".equals(expectedType) && value instanceof Number
+                                    && !(value instanceof Integer)) {
+                                value = Integer.valueOf(((Number) value).intValue());
+                            }
+                            boolean valid;
+                            switch (expectedType) {
+                                case "Boolean": valid = value instanceof Boolean; break;
+                                case "Integer": valid = value instanceof Integer; break;
+                                case "String":  valid = value instanceof String;  break;
+                                default:        valid = true; break;
+                            }
+                            if (!valid) {
+                                LOG.warning("[ArticyRuntime] Type mismatch for variable "
+                                        + set + "." + var + " in restored state: expected "
+                                        + expectedType + ", got " + value.getClass().getSimpleName()
+                                        + " — keeping default.");
+                                continue;
+                            }
+                        }
                     }
-                    dst.put(e.getKey(), value);
+                    dst.put(var, value);
                 }
-                this.variableSets.put(set, dst);
             }
         }
+        this.variableSets.clear();
+        this.variableSets.putAll(nextSets);
         this.isDirty = true;
         if (!isShadowState) {
+            Set<IVariableChangeListener> notified =
+                    Collections.newSetFromMap(new IdentityHashMap<IVariableChangeListener, Boolean>());
             for (IVariableChangeListener listener : globalListeners) {
-                try {
-                    listener.onStateRestored(this);
-                } catch (RuntimeException e) {
-                    LOG.log(Level.WARNING,
-                            "[ArticyRuntime] Variable change listener threw during state restore "
-                                    + "— ignoring.", e);
+                if (notified.add(listener)) {
+                    notifyRestored(listener);
                 }
             }
+            for (List<IVariableChangeListener> list : targetedListeners.values()) {
+                for (IVariableChangeListener listener : list) {
+                    if (notified.add(listener)) {
+                        notifyRestored(listener);
+                    }
+                }
+            }
+        }
+    }
+
+    private void notifyRestored(IVariableChangeListener listener) {
+        try {
+            listener.onStateRestored(this);
+        } catch (RuntimeException e) {
+            LOG.log(Level.WARNING,
+                    "[ArticyRuntime] Variable change listener threw during state restore "
+                            + "— ignoring.", e);
         }
     }
 
@@ -400,5 +482,31 @@ public class ArticyVariableManager {
         }
         return new ArticyVariableManager(clonedSets, variableTypes, variableDefaults,
                 variableDescriptions, true);
+    }
+
+    /**
+     * Creates an independent live ({@code isShadowState == false}) copy of this variable manager
+     * with deep-copied variable sets, types, defaults, and descriptions, and no listeners.
+     * Intended for isolated parallel execution streams.
+     */
+    public ArticyVariableManager createDetachedCopy() {
+        Map<String, Map<String, Object>> clonedSets = new ConcurrentHashMap<>();
+        for (Map.Entry<String, Map<String, Object>> e : variableSets.entrySet()) {
+            clonedSets.put(e.getKey(), new ConcurrentHashMap<>(e.getValue()));
+        }
+        Map<String, Map<String, String>> clonedTypes = new ConcurrentHashMap<>();
+        for (Map.Entry<String, Map<String, String>> e : variableTypes.entrySet()) {
+            clonedTypes.put(e.getKey(), new ConcurrentHashMap<>(e.getValue()));
+        }
+        Map<String, Map<String, Object>> clonedDefaults = new ConcurrentHashMap<>();
+        for (Map.Entry<String, Map<String, Object>> e : variableDefaults.entrySet()) {
+            clonedDefaults.put(e.getKey(), new ConcurrentHashMap<>(e.getValue()));
+        }
+        Map<String, Map<String, String>> clonedDescriptions = new ConcurrentHashMap<>();
+        for (Map.Entry<String, Map<String, String>> e : variableDescriptions.entrySet()) {
+            clonedDescriptions.put(e.getKey(), new ConcurrentHashMap<>(e.getValue()));
+        }
+        return new ArticyVariableManager(clonedSets, clonedTypes, clonedDefaults,
+                clonedDescriptions, false);
     }
 }

@@ -1,6 +1,7 @@
 package com.articy.runtime.model;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -14,11 +15,20 @@ public class Branch {
         public final FlowObject node;
         public final Pin outputPin;
         public final Pin inputPin;
+        public final Connection connection;
+        public final boolean sourcePinIsInput;
 
         public PathItem(FlowObject node, Pin outputPin, Pin inputPin) {
+            this(node, outputPin, inputPin, null, false);
+        }
+
+        public PathItem(FlowObject node, Pin outputPin, Pin inputPin,
+                        Connection connection, boolean sourcePinIsInput) {
             this.node = node;
             this.outputPin = outputPin;
             this.inputPin = inputPin;
+            this.connection = connection;
+            this.sourcePinIsInput = sourcePinIsInput;
         }
     }
 
@@ -39,7 +49,7 @@ public class Branch {
     }
 
     public List<PathItem> getPath() {
-        return path;
+        return Collections.unmodifiableList(path);
     }
 
     public boolean isValid() {

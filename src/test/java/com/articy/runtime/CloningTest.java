@@ -225,12 +225,15 @@ public class CloningTest {
     }
 
     @Test
-    public void expressoBadCloneIdDoesNotThrowAndFallsBackToBase() {
-        double baseStart = base().getPropertyAsDouble(PROP, Double.NaN);
-        // No clone 7 exists; the script must not throw and should read the base value.
-        boolean ok = engine.evaluateCondition(
-                "getProp(getObj(\"" + CHR + "\", 7), \"" + PROP + "\") == " + baseStart, vm, provider);
-        assertTrue(ok, "unknown cloneId falls back to the base without throwing");
+    public void expressoBadCloneIdDoesNotThrowAndReturnsNull() {
+        // Per Articy spec, requesting a positive cloneId that does not exist returns null
+        // (and must never fall back to mutating the authored base object).
+        assertTrue(engine.evaluateCondition(
+                "getObj(\"" + CHR + "\", 7) == null", vm, provider),
+                "unknown cloneId must return null");
+        assertTrue(engine.evaluateCondition(
+                "getProp(getObj(\"" + CHR + "\", 7), \"" + PROP + "\") == null", vm, provider),
+                "reading a property on a missing clone must return null without throwing");
 
         // A non-numeric cloneId must also be tolerated.
         assertDoesNotThrow(() -> engine.evaluateCondition(

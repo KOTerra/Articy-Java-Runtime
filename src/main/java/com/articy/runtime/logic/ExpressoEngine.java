@@ -1,18 +1,29 @@
 package com.articy.runtime.logic;
 
 import com.articy.runtime.core.ArticyDatabase;
+import com.articy.runtime.core.ObjectDefinition;
 import com.articy.runtime.core.SeenCounterStore;
 
 import org.apache.commons.jexl3.*;
 import org.apache.commons.jexl3.introspection.JexlPermissions;
 
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.util.AbstractMap;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
+import java.util.Collections;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -21,14 +32,15 @@ import java.util.regex.Pattern;
  *
  * <p>Responsibilities:
  * <ul>
- *   <li>Literal- and comment-aware preprocessing (see {@link ScriptTokenizer}) so string literals
- *       and comments are never rewritten, and namespace-aware {@code ++}/{@code --} on dotted
- *       variable paths ({@code Namespace.Variable}).</li>
+ *   <li>Literal- and comment-aware preprocessing (see {@link ScriptTokenizer}) using placeholders
+ *       so rewrites work across segment boundaries without touching string literals or comments.</li>
  *   <li>The full Expresso built-in library via {@link ExpressoBuiltins}, resolved as a real JEXL
  *       namespace functor rather than textual substitution.</li>
+ *   <li>Re-entrant, thread-safe variable context tracking via a thread-local stack so
+ *       {@link IScriptMethodProvider#isShadowState()} always sees the active evaluation context.</li>
  *   <li>Crash isolation: neither {@link #evaluateCondition} nor {@link #executeInstruction} ever
- *       throws for a malformed or failing script.</li>
- *   <li>Type-safe writes back to {@link ArticyVariableManager} via a validating context map.</li>
+ *       throws for a malformed or failing script (JVM {@link Error}s propagate).</li>
+ *   <li>Restrictive {@link JexlPermissions} allowlist blocking reflection, runtime, and I/O.</li>
  * </ul>
  */
 public class ExpressoEngine {
@@ -40,42 +52,198 @@ public class ExpressoEngine {
 
     private static final Set<String> RESERVED = new HashSet<String>(Arrays.asList(
             "if", "while", "for", "else", "switch", "return", "true", "false",
-            "null", "new", "var", "function", "do", "break", "continue"));
+            "null", "new", "var", "function", "do", "break", "continue",
+            "not", "empty", "size"));
 
     private static final Set<String> BUILTINS = new HashSet<String>(Arrays.asList(
             "getObj", "getProp", "setProp", "incrementProp", "decrementProp",
             "isPropInRange", "isInRange", "getSeenCounter", "setSeenCounter",
             "resetAllSeenCounters", "random", "print", "fallback", "once", "limit"));
 
-    private static final Pattern PRE_INC = Pattern.compile("\\+\\+(" + PATH + ")");
-    private static final Pattern PRE_DEC = Pattern.compile("--(" + PATH + ")");
-    private static final Pattern POST_INC = Pattern.compile("(" + PATH + ")\\s*\\+\\+");
-    private static final Pattern POST_DEC = Pattern.compile("(" + PATH + ")\\s*--");
+    private static final Pattern PRE_INC =
+            Pattern.compile("(?<![a-zA-Z0-9_.)\\]])\\+\\+\\s*(" + PATH + ")");
+    private static final Pattern PRE_DEC =
+            Pattern.compile("(?<![a-zA-Z0-9_.)\\]])--\\s*(" + PATH + ")");
+    private static final Pattern POST_INC =
+            Pattern.compile("(" + PATH + ")\\s*\\+\\+(?![a-zA-Z0-9_(])");
+    private static final Pattern POST_DEC =
+            Pattern.compile("(" + PATH + ")\\s*--(?![a-zA-Z0-9_(])");
+    private static final Pattern BINARY_MINUS_NEG =
+            Pattern.compile("([a-zA-Z0-9_.)\\]])--(?=[a-zA-Z0-9_(])");
 
-    // --- seenCounter pseudo-value l-value rewrites (CODE segments only) ---
-    private static final Pattern SEEN_COUNTER_INC = Pattern.compile(
-            "(?<![\\w.])(?:seenCounter\\s*\\+\\+|\\+\\+\\s*seenCounter)(?![\\w.])");
-    private static final Pattern SEEN_COUNTER_DEC = Pattern.compile(
-            "(?<![\\w.])(?:seenCounter\\s*--|--\\s*seenCounter)(?![\\w.])");
-    private static final Pattern SEEN_COUNTER_COMPOUND = Pattern.compile(
-            "(?<![\\w.])seenCounter\\s*([-+*/])=(?!=)\\s*([^;\\n]+)");
-    private static final Pattern SEEN_COUNTER_ASSIGN = Pattern.compile(
-            "(?<![\\w.])seenCounter\\s*=(?!=)\\s*([^;\\n]+)");
+    // --- seenCounter / seen / unseen pseudo-value rewrites (CODE segments only) ---
+    private static final Pattern SEEN_COUNTER_PRE_INC =
+            Pattern.compile("(?<![a-zA-Z0-9_.)\\]])\\+\\+\\s*seenCounter(?![\\w.])");
+    private static final Pattern SEEN_COUNTER_POST_INC =
+            Pattern.compile("(?<![\\w.])seenCounter\\s*\\+\\+(?![a-zA-Z0-9_(])");
+    private static final Pattern SEEN_COUNTER_PRE_DEC =
+            Pattern.compile("(?<![a-zA-Z0-9_.)\\]])--\\s*seenCounter(?![\\w.])");
+    private static final Pattern SEEN_COUNTER_POST_DEC =
+            Pattern.compile("(?<![\\w.])seenCounter\\s*--(?![a-zA-Z0-9_(])");
+    private static final Pattern SEEN_COUNTER_COMPOUND =
+            Pattern.compile("(?<![\\w.])seenCounter\\s*([-+*/%])=(?!=)\\s*([^;\\n]+)");
+    private static final Pattern SEEN_COUNTER_ASSIGN =
+            Pattern.compile("(?<![\\w.])seenCounter\\s*=(?!=)\\s*([^;\\n]+)");
+    private static final Pattern SEEN_COUNTER_READ =
+            Pattern.compile("(?<![\\w.])seenCounter(?![\\w.])");
+    private static final Pattern SEEN_READ =
+            Pattern.compile("(?<![\\w.])seen(?![\\w.])");
+    private static final Pattern UNSEEN_READ =
+            Pattern.compile("(?<![\\w.])unseen(?![\\w.])");
 
     // --- uppercase logical operator synonyms (CODE segments only) ---
     private static final Pattern AND_OP = Pattern.compile("(?<![\\w.])AND(?![\\w.])");
     private static final Pattern OR_OP = Pattern.compile("(?<![\\w.])OR(?![\\w.])");
-    private static final Pattern CALL_ZERO =
-            Pattern.compile("(?<![a-zA-Z0-9_.])(" + IDENTIFIER + ")\\s*\\(\\s*\\)");
+    private static final Pattern XOR_OP = Pattern.compile("(?<![\\w.])XOR(?![\\w.])");
+    private static final Pattern NOT_OP = Pattern.compile("(?<![\\w.])NOT(?![\\w.])");
+
     private static final Pattern CALL_ARGS =
             Pattern.compile("(?<![a-zA-Z0-9_.])(" + IDENTIFIER + ")\\s*\\(");
 
+    private static final int PREPROCESS_CACHE_MAX = 2048;
+    private static final Map<String, String> PREPROCESS_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > PREPROCESS_CACHE_MAX;
+                }
+            });
+
+    /**
+     * Thread-local stack of active variable contexts so re-entrant evaluations (e.g. a host method
+     * invoking another script) and concurrent threads never clobber each other's shadow state.
+     * {@link LinkedList} is used because it permits {@code null} elements.
+     */
+    private static final ThreadLocal<Deque<ArticyVariableManager>> ACTIVE_VAR_CONTEXT =
+            ThreadLocal.withInitial(new Supplier<Deque<ArticyVariableManager>>() {
+                @Override
+                public Deque<ArticyVariableManager> get() {
+                    return new LinkedList<ArticyVariableManager>();
+                }
+            });
+
+    /**
+     * Restrictive JEXL permission allowlist layered on top of {@link JexlPermissions#RESTRICTED}:
+     * permits only {@code com.articy.runtime.*} (core, logic, model), safe {@code java.lang}
+     * value types, and {@code java.util} collections/maps; blocks {@code Runtime},
+     * {@code ProcessBuilder}, {@code Class}, {@code java.lang.reflect.*}, {@code java.io.*},
+     * {@code java.nio.*}, and any class not explicitly allowed.
+     */
+    private static final JexlPermissions SANDBOX_PERMISSIONS = createSandboxPermissions();
+
+    private static JexlPermissions createSandboxPermissions() {
+        final JexlPermissions base = JexlPermissions.RESTRICTED.compose(
+                "java.lang { Runtime {} ProcessBuilder {} Class {} }",
+                "java.lang.reflect.*",
+                "java.io.*",
+                "java.nio.*"
+        );
+        final Set<Class<?>> allowedLang = new HashSet<Class<?>>(Arrays.<Class<?>>asList(
+                Object.class, String.class, CharSequence.class, Comparable.class,
+                Number.class, Boolean.class, Integer.class, Long.class,
+                Double.class, Float.class, Short.class, Byte.class, Character.class
+        ));
+        final Set<String> allowedPackages = new HashSet<String>(Arrays.asList(
+                "com.articy.runtime",
+                "com.articy.runtime.core",
+                "com.articy.runtime.logic",
+                "com.articy.runtime.model",
+                "java.lang",
+                "java.util",
+                "java.util.concurrent"
+        ));
+
+        return new JexlPermissions() {
+            private boolean isArticyClass(Class<?> clazz) {
+                if (clazz == null) {
+                    return false;
+                }
+                String name = clazz.getName();
+                return name.startsWith("com.articy.runtime.core.")
+                        || name.startsWith("com.articy.runtime.logic.")
+                        || name.startsWith("com.articy.runtime.model.");
+            }
+
+            private boolean isAllowedClass(Class<?> clazz) {
+                if (clazz == null) {
+                    return false;
+                }
+                if (clazz.isPrimitive()) {
+                    return true;
+                }
+                if (clazz.isArray()) {
+                    return isAllowedClass(clazz.getComponentType());
+                }
+                if (isArticyClass(clazz)) {
+                    return true;
+                }
+                if (allowedLang.contains(clazz)) {
+                    return base.allow(clazz);
+                }
+                return base.allow(clazz) && (Map.class.isAssignableFrom(clazz)
+                        || List.class.isAssignableFrom(clazz)
+                        || Set.class.isAssignableFrom(clazz)
+                        || Collection.class.isAssignableFrom(clazz)
+                        || Map.Entry.class.isAssignableFrom(clazz));
+            }
+
+            @Override
+            public boolean allow(Package pack) {
+                return pack != null && allowedPackages.contains(pack.getName());
+            }
+
+            @Override
+            public boolean allow(Class<?> clazz) {
+                return isAllowedClass(clazz);
+            }
+
+            @Override
+            public boolean allow(Constructor<?> ctor) {
+                if (ctor == null) {
+                    return false;
+                }
+                Class<?> dc = ctor.getDeclaringClass();
+                return isArticyClass(dc) || (isAllowedClass(dc) && base.allow(ctor));
+            }
+
+            @Override
+            public boolean allow(Method method) {
+                if (method == null) {
+                    return false;
+                }
+                Class<?> dc = method.getDeclaringClass();
+                if (dc == Object.class && "getClass".equals(method.getName())) {
+                    return false;
+                }
+                if (isArticyClass(dc)) {
+                    return true;
+                }
+                return isAllowedClass(dc) && base.allow(method);
+            }
+
+            @Override
+            public boolean allow(Field field) {
+                if (field == null) {
+                    return false;
+                }
+                Class<?> dc = field.getDeclaringClass();
+                return isArticyClass(dc) || (isAllowedClass(dc) && base.allow(field));
+            }
+
+            @Override
+            public JexlPermissions compose(String... src) {
+                return base.compose(src);
+            }
+        };
+    }
+
     private final JexlEngine jexl;
     private final IScriptMethodProvider defaultProvider;
-    private ArticyDatabase database;
-    private SeenCounterStore seenCounters;
-    private final Random random = new Random();
-    private boolean loggingEnabled = true;
+    private volatile ArticyDatabase database;
+    private volatile SeenCounterStore seenCounters;
+    private volatile Random seededRandom;
+    private volatile boolean loggingEnabled = true;
+    private volatile boolean strictConditions = false;
 
     public ExpressoEngine(IScriptMethodProvider provider) {
         this(provider, null);
@@ -88,8 +256,25 @@ public class ExpressoEngine {
                 .cache(512)
                 .strict(true)
                 .silent(false)
-                .permissions(JexlPermissions.UNRESTRICTED)
+                .permissions(SANDBOX_PERMISSIONS)
                 .create();
+    }
+
+    /** Returns an unmodifiable view of the Expresso built-in function names. */
+    public static Set<String> getBuiltInNames() {
+        return Collections.unmodifiableSet(new HashSet<String>(BUILTINS));
+    }
+
+    /** Returns the active {@link ArticyVariableManager} for the current thread, or {@code null}. */
+    public static ArticyVariableManager currentVariableContext() {
+        Deque<ArticyVariableManager> stack = ACTIVE_VAR_CONTEXT.get();
+        return stack.isEmpty() ? null : stack.peek();
+    }
+
+    /** Returns {@code true} if the current thread is currently evaluating inside a shadow state. */
+    public static boolean isCurrentThreadInShadowState() {
+        ArticyVariableManager ctx = currentVariableContext();
+        return ctx != null && ctx.isInShadowState();
     }
 
     public void setDatabase(ArticyDatabase db) {
@@ -102,12 +287,24 @@ public class ExpressoEngine {
 
     /** Seeds the random generator used by the {@code random()} built-in (for deterministic tests). */
     public void setRandomSeed(long seed) {
-        this.random.setSeed(seed);
+        this.seededRandom = new Random(seed);
     }
 
     /** Allows the host to silence the engine's warning log. */
     public void setLoggingEnabled(boolean enabled) {
         this.loggingEnabled = enabled;
+    }
+
+    public boolean isStrictConditions() {
+        return strictConditions;
+    }
+
+    /**
+     * When enabled, {@link #evaluateCondition} wraps variable sets in unmodifiable maps and marks
+     * {@link ExpressoBuiltins} read-only so mutating operations are rejected inside conditions.
+     */
+    public void setStrictConditions(boolean strictConditions) {
+        this.strictConditions = strictConditions;
     }
 
     // --- 3-arg overloads (kept for backward compatibility) ---
@@ -131,25 +328,42 @@ public class ExpressoEngine {
             return true;
         }
         IScriptMethodProvider provider = p != null ? p : defaultProvider;
+        Deque<ArticyVariableManager> stack = ACTIVE_VAR_CONTEXT.get();
+        ArticyVariableManager prev = stack.peek();
+        stack.push(vars);
         try {
             if (provider != null) {
                 provider.setVariableContext(vars);
             }
             JexlScript s = jexl.createScript(preprocess(script));
-            JexlContext context = createContext(vars, provider, ctx);
+            JexlContext context = createContext(vars, provider, ctx, strictConditions);
             Object result = s.execute(context);
             if (result instanceof Boolean) {
                 return (Boolean) result;
             }
-            if (result != null) {
-                log("Condition script did not return a Boolean: \"" + oneLine(script) + "\" → "
-                        + result.getClass().getSimpleName() + "(" + result + "). Treating as true.");
+            if (result == null) {
+                return true;
             }
-            // null → side-effect-only script — unconditional pass.
+            if (result instanceof Number) {
+                return ((Number) result).doubleValue() != 0.0;
+            }
+            if (result instanceof String) {
+                return !((String) result).isEmpty();
+            }
+            log("Condition script did not return a Boolean: \"" + oneLine(script) + "\" → "
+                    + result.getClass().getSimpleName() + "(" + result + "). Treating as true.");
             return true;
-        } catch (Throwable t) {
-            log("Condition failed, treating as false: \"" + oneLine(script) + "\" → " + t);
+        } catch (Exception e) {
+            log("Condition failed, treating as false: \"" + oneLine(script) + "\" → " + e);
             return false;
+        } finally {
+            stack.pop();
+            if (stack.isEmpty()) {
+                ACTIVE_VAR_CONTEXT.remove();
+            }
+            if (provider != null) {
+                provider.setVariableContext(prev);
+            }
         }
     }
 
@@ -162,69 +376,119 @@ public class ExpressoEngine {
             return;
         }
         IScriptMethodProvider provider = p != null ? p : defaultProvider;
+        Deque<ArticyVariableManager> stack = ACTIVE_VAR_CONTEXT.get();
+        ArticyVariableManager prev = stack.peek();
+        stack.push(vars);
         try {
             if (provider != null) {
                 provider.setVariableContext(vars);
             }
             JexlScript s = jexl.createScript(preprocess(script));
-            JexlContext context = createContext(vars, provider, ctx);
+            JexlContext context = createContext(vars, provider, ctx, false);
             s.execute(context);
-        } catch (Throwable t) {
-            log("Instruction failed, ignored: \"" + oneLine(script) + "\" → " + t);
+        } catch (Exception e) {
+            log("Instruction failed, ignored: \"" + oneLine(script) + "\" → " + e);
+        } finally {
+            stack.pop();
+            if (stack.isEmpty()) {
+                ACTIVE_VAR_CONTEXT.remove();
+            }
+            if (provider != null) {
+                provider.setVariableContext(prev);
+            }
         }
     }
 
     // --- preprocessing ---
 
     /**
-     * Rewrites raw Expresso into JEXL-compatible source. String literals and comments are masked by
-     * {@link ScriptTokenizer} so only real code is rewritten.
+     * Rewrites raw Expresso into JEXL-compatible source. String literals and comments are replaced
+     * with unique placeholders while rewriting runs on the unified code string (preventing
+     * segment-boundary blindness), then restored verbatim.
      */
     String preprocess(String script) {
         if (script == null) {
             return null;
         }
+        String cached = PREPROCESS_CACHE.get(script);
+        if (cached != null) {
+            return cached;
+        }
+
         List<ScriptTokenizer.Segment> segments = ScriptTokenizer.tokenize(script);
-        StringBuilder out = new StringBuilder(script.length() + 32);
+        String prefix = "__ARTICY_TOK_";
+        while (script.contains(prefix)) {
+            prefix += "X";
+        }
+
+        List<String> tokens = new ArrayList<String>();
+        Set<Integer> lineCommentIndices = new HashSet<Integer>();
+        StringBuilder unified = new StringBuilder(script.length() + 32);
         for (ScriptTokenizer.Segment seg : segments) {
             if (seg.kind == ScriptTokenizer.Kind.CODE) {
-                out.append(rewriteCode(seg.text));
+                unified.append(seg.text);
             } else {
-                out.append(seg.text);
+                int idx = tokens.size();
+                tokens.add(seg.text);
+                if (seg.kind == ScriptTokenizer.Kind.COMMENT && seg.text.startsWith("//")) {
+                    lineCommentIndices.add(idx);
+                }
+                char tag = seg.kind == ScriptTokenizer.Kind.STRING ? 'S' : 'C';
+                unified.append(prefix).append(tag).append(idx).append("__");
             }
         }
-        return out.toString();
+
+        String rewritten = rewriteCode(unified.toString(), prefix, lineCommentIndices);
+
+        // Restore original string literals and comments.
+        String result;
+        if (tokens.isEmpty()) {
+            result = rewritten;
+        } else {
+            Pattern placeholder = Pattern.compile(Pattern.quote(prefix) + "[SC](\\d+)__");
+            Matcher m = placeholder.matcher(rewritten);
+            StringBuffer sb = new StringBuffer(rewritten.length() + 32);
+            while (m.find()) {
+                int idx = Integer.parseInt(m.group(1));
+                m.appendReplacement(sb, Matcher.quoteReplacement(tokens.get(idx)));
+            }
+            m.appendTail(sb);
+            result = sb.toString();
+        }
+
+        PREPROCESS_CACHE.put(script, result);
+        return result;
     }
 
-    private String rewriteCode(String code) {
-        String s = code;
-        // seenCounter l-value rewrites must run before the generic ++/-- handling so a bare
-        // "seenCounter" is never mistaken for a namespaced variable.
-        s = rewriteSeenCounter(s);
+    private String rewriteCode(String s, String prefix, Set<Integer> lineCommentIndices) {
+        s = rewriteSeenCounter(s, prefix, lineCommentIndices);
         s = rewriteLogicalWords(s);
-        s = PRE_INC.matcher(s).replaceAll("$1 = $1 + 1");
-        s = PRE_DEC.matcher(s).replaceAll("$1 = $1 - 1");
-        s = POST_INC.matcher(s).replaceAll("$1 = $1 + 1");
-        s = POST_DEC.matcher(s).replaceAll("$1 = $1 - 1");
-        s = rewriteCalls(s);
+        s = rewriteIncDec(s);
+        s = rewriteCalls(s, prefix);
         return s;
     }
 
     /**
-     * Rewrites the assignable {@code seenCounter} pseudo-value into the equivalent
-     * {@code setSeenCounter(...)} / {@code getSeenCounter()} calls. Read positions are left as a bare
-     * {@code seenCounter} variable, which is bound in the evaluation context.
+     * Rewrites {@code seenCounter} assignments, compound ops, {@code ++}/{@code --}, and bare reads
+     * of {@code seenCounter}, {@code seen}, and {@code unseen} so multi-statement scripts always
+     * observe live updated values.
      */
-    private String rewriteSeenCounter(String s) {
-        s = SEEN_COUNTER_INC.matcher(s).replaceAll("setSeenCounter(getSeenCounter() + 1)");
-        s = SEEN_COUNTER_DEC.matcher(s).replaceAll("setSeenCounter(getSeenCounter() - 1)");
+    private String rewriteSeenCounter(String s, String prefix, Set<Integer> lineCommentIndices) {
+        s = SEEN_COUNTER_PRE_INC.matcher(s).replaceAll("articy.preIncSeen()");
+        s = SEEN_COUNTER_POST_INC.matcher(s).replaceAll("articy.postIncSeen()");
+        s = SEEN_COUNTER_PRE_DEC.matcher(s).replaceAll("articy.preDecSeen()");
+        s = SEEN_COUNTER_POST_DEC.matcher(s).replaceAll("articy.postDecSeen()");
+
+        Pattern lineCommentPh = lineCommentIndices.isEmpty() ? null
+                : Pattern.compile(Pattern.quote(prefix) + "C(\\d+)__");
 
         Matcher mc = SEEN_COUNTER_COMPOUND.matcher(s);
         StringBuffer cb = new StringBuffer();
         while (mc.find()) {
             String op = mc.group(1);
             String rhs = mc.group(2);
-            String replacement = "setSeenCounter(getSeenCounter() " + op + " (" + rhs + "))";
+            String[] split = splitTrailingLineComment(rhs, lineCommentPh, lineCommentIndices);
+            String replacement = "setSeenCounter(getSeenCounter() " + op + " (" + split[0] + "))" + split[1];
             mc.appendReplacement(cb, Matcher.quoteReplacement(replacement));
         }
         mc.appendTail(cb);
@@ -234,34 +498,98 @@ public class ExpressoEngine {
         StringBuffer ab = new StringBuffer();
         while (ma.find()) {
             String rhs = ma.group(1);
-            ma.appendReplacement(ab, Matcher.quoteReplacement("setSeenCounter(" + rhs + ")"));
+            String[] split = splitTrailingLineComment(rhs, lineCommentPh, lineCommentIndices);
+            String replacement = "setSeenCounter(" + split[0] + ")" + split[1];
+            ma.appendReplacement(ab, Matcher.quoteReplacement(replacement));
         }
         ma.appendTail(ab);
-        return ab.toString();
+        s = ab.toString();
+
+        s = SEEN_COUNTER_READ.matcher(s).replaceAll("articy.getSeenCounter()");
+        s = SEEN_READ.matcher(s).replaceAll("articy.isSeen()");
+        s = UNSEEN_READ.matcher(s).replaceAll("articy.isUnseen()");
+        return s;
     }
 
-    /** Normalises the documented uppercase logical synonyms {@code AND}/{@code OR} that JEXL rejects. */
+    /** Keeps a trailing {@code // comment} placeholder outside a generated closing parenthesis. */
+    private static String[] splitTrailingLineComment(String rhs, Pattern lineCommentPh,
+                                                     Set<Integer> lineCommentIndices) {
+        if (lineCommentPh != null) {
+            Matcher lm = lineCommentPh.matcher(rhs);
+            while (lm.find()) {
+                int idx = Integer.parseInt(lm.group(1));
+                if (lineCommentIndices.contains(idx)) {
+                    return new String[] { rhs.substring(0, lm.start()), rhs.substring(lm.start()) };
+                }
+            }
+        }
+        return new String[] { rhs, "" };
+    }
+
+    /** Normalises uppercase logical synonyms {@code AND}, {@code OR}, {@code XOR}, {@code NOT}. */
     private String rewriteLogicalWords(String s) {
         s = AND_OP.matcher(s).replaceAll("&&");
         s = OR_OP.matcher(s).replaceAll("||");
+        s = XOR_OP.matcher(s).replaceAll("^");
+        s = NOT_OP.matcher(s).replaceAll("!");
         return s;
     }
 
     /**
-     * Leaves built-in calls intact (resolved by the JEXL namespace functor) and rewrites unknown
-     * host calls into {@code articy.invokeCustomMethod('name', args)}.
+     * Rewrites prefix/postfix {@code ++}/{@code --} on dotted paths into helper calls on
+     * {@code articy} so prefix vs postfix return values and operator precedence are preserved.
      */
-    private String rewriteCalls(String s) {
-        // Zero-argument calls first, to avoid a trailing comma.
-        Matcher mz = CALL_ZERO.matcher(s);
+    private String rewriteIncDec(String s) {
+        s = rewriteIncDecPattern(s, PRE_INC, "preInc");
+        s = rewriteIncDecPattern(s, PRE_DEC, "preDec");
+        s = rewriteIncDecPattern(s, POST_INC, "postInc");
+        s = rewriteIncDecPattern(s, POST_DEC, "postDec");
+        s = BINARY_MINUS_NEG.matcher(s).replaceAll("$1 - -");
+        return s;
+    }
+
+    private String rewriteIncDecPattern(String s, Pattern pattern, String helper) {
+        Matcher m = pattern.matcher(s);
+        StringBuffer sb = new StringBuffer();
+        while (m.find()) {
+            String rawPath = m.group(1);
+            String normalized = rawPath.replaceAll("\\s*\\.\\s*", ".");
+            int lastDot = normalized.lastIndexOf('.');
+            String replacement;
+            if (lastDot > 0) {
+                String owner = normalized.substring(0, lastDot);
+                String prop = normalized.substring(lastDot + 1);
+                replacement = "articy." + helper + "(" + owner + ", '" + prop + "')";
+            } else {
+                replacement = m.group();
+            }
+            m.appendReplacement(sb, Matcher.quoteReplacement(replacement));
+        }
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    /**
+     * Leaves built-in calls intact (resolved by the JEXL namespace functor) and rewrites unknown
+     * host calls into {@code articy.invokeCustomMethod('name', args)}. Comment placeholders inside
+     * an otherwise empty argument list are preserved without emitting a trailing comma.
+     */
+    private String rewriteCalls(String s, String prefix) {
+        String quotedPrefix = Pattern.quote(prefix);
+        Pattern callZero = Pattern.compile(
+                "(?<![a-zA-Z0-9_.])(" + IDENTIFIER + ")\\s*\\(((?:\\s|" + quotedPrefix + "C\\d+__)*)\\)");
+
+        // Zero-argument calls first (including comment-only arg lists) to avoid a trailing comma.
+        Matcher mz = callZero.matcher(s);
         StringBuffer zb = new StringBuffer();
         while (mz.find()) {
             String name = mz.group(1);
+            String inner = mz.group(2);
             String replacement;
             if (RESERVED.contains(name) || BUILTINS.contains(name)) {
                 replacement = mz.group();
             } else {
-                replacement = "articy.invokeCustomMethod('" + name + "')";
+                replacement = "articy.invokeCustomMethod('" + name + "'" + inner + ")";
             }
             mz.appendReplacement(zb, Matcher.quoteReplacement(replacement));
         }
@@ -288,9 +616,11 @@ public class ExpressoEngine {
     // --- context ---
 
     private JexlContext createContext(ArticyVariableManager vars,
-                                      final IScriptMethodProvider provider, ScriptContext ctx) {
+                                      final IScriptMethodProvider provider,
+                                      ScriptContext ctx,
+                                      boolean readOnly) {
         final ExpressoBuiltins functor = new ExpressoBuiltins(
-                vars, provider, ctx, database, resolveSeenCounters(ctx), random);
+                vars, provider, ctx, database, resolveSeenCounters(ctx), seededRandom, readOnly);
 
         class ArticyContext extends MapContext implements JexlContext.NamespaceResolver {
             @Override
@@ -305,8 +635,22 @@ public class ExpressoEngine {
         ArticyContext context = new ArticyContext();
         if (vars != null) {
             for (Map.Entry<String, Map<String, Object>> entry : vars.getVariableSets().entrySet()) {
-                context.set(entry.getKey(),
-                        new ValidatingVariableMap(vars, entry.getKey(), entry.getValue()));
+                Map<String, Object> varMap = readOnly
+                        ? Collections.unmodifiableMap(entry.getValue())
+                        : new ValidatingVariableMap(vars, entry.getKey(), entry.getValue());
+                context.set(entry.getKey(), varMap);
+            }
+        }
+
+        ArticyDatabase db = this.database;
+        if (db != null) {
+            for (ObjectDefinition def : db.getDefinitions().values()) {
+                if (def != null && def.isEnum() && def.getType() != null) {
+                    String typeName = def.getType();
+                    if (!context.has(typeName)) {
+                        context.set(typeName, def.getEnumValues());
+                    }
+                }
             }
         }
 
@@ -320,15 +664,6 @@ public class ExpressoEngine {
         return context;
     }
 
-    /**
-     * Resolves the seen-counter store for a single evaluation.
-     *
-     * <p>The {@link ScriptContext} wins when it carries one, because the flow player hands it a
-     * <em>shadow</em> store while forecasting branches. Routing through the context keeps that
-     * isolation per-evaluation rather than depending on the engine's mutable field, so a speculative
-     * {@code setSeenCounter()} on a branch that is never taken cannot reach master state. The engine
-     * field and the database store remain as fallbacks for direct, non-flow-player evaluation.
-     */
     private SeenCounterStore resolveSeenCounters(ScriptContext ctx) {
         if (ctx != null && ctx.getSeenCounters() != null) {
             return ctx.getSeenCounters();

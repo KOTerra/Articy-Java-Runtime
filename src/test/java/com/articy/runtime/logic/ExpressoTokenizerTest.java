@@ -14,22 +14,22 @@ public class ExpressoTokenizerTest {
 
     @Test
     public void postIncrementOnNamespacedVariable() {
-        assertEquals("GS.n = GS.n + 1", engine.preprocess("GS.n++").trim());
+        assertEquals("articy.postInc(GS, 'n')", engine.preprocess("GS.n++").trim());
     }
 
     @Test
     public void postDecrementOnNamespacedVariable() {
-        assertEquals("GS.n = GS.n - 1", engine.preprocess("GS.n--").trim());
+        assertEquals("articy.postDec(GS, 'n')", engine.preprocess("GS.n--").trim());
     }
 
     @Test
     public void preIncrementOnNamespacedVariable() {
-        assertEquals("GS.n = GS.n + 1", engine.preprocess("++GS.n").trim());
+        assertEquals("articy.preInc(GS, 'n')", engine.preprocess("++GS.n").trim());
     }
 
     @Test
     public void preDecrementOnNamespacedVariable() {
-        assertEquals("GS.n = GS.n - 1", engine.preprocess("--GS.n").trim());
+        assertEquals("articy.preDec(GS, 'n')", engine.preprocess("--GS.n").trim());
     }
 
     @Test
@@ -68,7 +68,7 @@ public class ExpressoTokenizerTest {
     public void blockCommentIsPreservedNotRewritten() {
         String out = engine.preprocess("/* start(x) */ GS.n++");
         assertTrue(out.contains("/* start(x) */"), out);
-        assertTrue(out.contains("GS.n = GS.n + 1"), out);
+        assertTrue(out.contains("articy.postInc(GS, 'n')"), out);
     }
 
     @Test
@@ -108,14 +108,14 @@ public class ExpressoTokenizerTest {
     @Test
     public void seenCounterIncrementIsRewritten() {
         String out = engine.preprocess("seenCounter++");
-        assertTrue(out.contains("setSeenCounter(getSeenCounter() + 1)"), out);
+        assertTrue(out.contains("articy.postIncSeen()"), out);
         assertFalse(out.contains("seenCounter = seenCounter + 1"), out);
     }
 
     @Test
-    public void seenCounterReadIsLeftAsBareVariable() {
+    public void seenCounterReadIsRewrittenToLiveGetter() {
         String out = engine.preprocess("print(seenCounter)");
-        assertTrue(out.contains("print(seenCounter)"), out);
+        assertTrue(out.contains("print(articy.getSeenCounter())"), out);
         assertFalse(out.contains("setSeenCounter"), out);
     }
 

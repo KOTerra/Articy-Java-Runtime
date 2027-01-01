@@ -8,7 +8,7 @@ import java.util.concurrent.ConcurrentHashMap;
  * Thread-safe store of per-object "seen" counters.
  */
 public class SeenCounterStore {
-    private final ConcurrentHashMap<Long, Integer> counters = new ConcurrentHashMap<>();
+    private volatile ConcurrentHashMap<Long, Integer> counters = new ConcurrentHashMap<>();
 
     /** Returns the current count, or 0 when the object has never been seen. */
     public int get(long objectId) {
@@ -55,10 +55,19 @@ public class SeenCounterStore {
         return new HashMap<>(counters);
     }
 
+    /**
+     * Atomically replaces the backing map so concurrent readers never observe an empty window
+     * during restore.
+     */
     public void restore(Map<Long, Integer> state) {
-        counters.clear();
+        ConcurrentHashMap<Long, Integer> next = new ConcurrentHashMap<>();
         if (state != null) {
-            counters.putAll(state);
+            for (Map.Entry<Long, Integer> e : state.entrySet()) {
+                if (e.getKey() != null && e.getValue() != null) {
+                    next.put(e.getKey(), e.getValue());
+                }
+            }
         }
+        this.counters = next;
     }
 }

@@ -33,6 +33,7 @@ public abstract class ArticyObject {
 
     // --- universal properties ---
     private String displayNameKey;
+    private String text;
     private String externalId;
     private Long shortId;
     private String color;
@@ -54,6 +55,13 @@ public abstract class ArticyObject {
      * deterministic snapshots. Not copied to clones: a fresh clone starts with no mutations.
      */
     private final Set<String> mutatedProperties = new LinkedHashSet<>();
+
+    /**
+     * Captures the authored default value of each mutated property path immediately before its
+     * first runtime mutation, enabling {@link #revertMutatedProperties()} to restore the object
+     * cleanly. Not copied to clones.
+     */
+    private final Map<String, Object> authoredDefaults = new LinkedHashMap<>();
 
     // --- localization hook ---
     private LocalizationManager localization;
@@ -155,8 +163,8 @@ public abstract class ArticyObject {
             return;
         }
         // A fresh clone starts with no runtime mutations of its own; never inherit the base's
-        // dirty set (that would make the clone report redundant/incorrect mutated paths).
-        if ("mutatedProperties".equals(name)) {
+        // dirty set or authored-default rollback snapshot.
+        if ("mutatedProperties".equals(name) || "authoredDefaults".equals(name)) {
             return;
         }
         try {
@@ -172,7 +180,7 @@ public abstract class ArticyObject {
                 return;
             }
 
-            // Deep-copy the template/feature map: new outer + new inner maps.
+            // Deep-copy the template/feature map: new outer + new inner maps + deep-copied values.
             if ("features".equals(name) && value instanceof Map) {
                 Object destVal = field.get(dest);
                 if (destVal instanceof Map) {
@@ -180,9 +188,21 @@ public abstract class ArticyObject {
                     destMap.clear();
                     for (Map.Entry<String, Map<String, Object>> e
                             : ((Map<String, Map<String, Object>>) value).entrySet()) {
-                        destMap.put(e.getKey(), new LinkedHashMap<>(e.getValue()));
+                        Map<String, Object> innerCopy = new LinkedHashMap<>();
+                        if (e.getValue() != null) {
+                            for (Map.Entry<String, Object> pe : e.getValue().entrySet()) {
+                                innerCopy.put(pe.getKey(), deepCopyValue(pe.getValue()));
+                            }
+                        }
+                        destMap.put(e.getKey(), innerCopy);
                     }
                 }
+                return;
+            }
+
+            // Clone double[] arrays (e.g. transform matrices) so clones never share mutable buffers.
+            if (value instanceof double[] && !Modifier.isFinal(field.getModifiers())) {
+                field.set(dest, ((double[]) value).clone());
                 return;
             }
 
@@ -215,6 +235,29 @@ public abstract class ArticyObject {
         }
     }
 
+    /** Recursively clones mutable {@link List}, {@link Map}, and {@code double[]} values. */
+    @SuppressWarnings("unchecked")
+    private static Object deepCopyValue(Object value) {
+        if (value instanceof List) {
+            List<Object> copy = new ArrayList<>(((List<?>) value).size());
+            for (Object item : (List<?>) value) {
+                copy.add(deepCopyValue(item));
+            }
+            return copy;
+        }
+        if (value instanceof Map) {
+            Map<Object, Object> copy = new LinkedHashMap<>(((Map<?, ?>) value).size());
+            for (Map.Entry<Object, Object> e : ((Map<Object, Object>) value).entrySet()) {
+                copy.put(e.getKey(), deepCopyValue(e.getValue()));
+            }
+            return copy;
+        }
+        if (value instanceof double[]) {
+            return ((double[]) value).clone();
+        }
+        return value;
+    }
+
     // --- identity / typing ---
 
     public String getArticyType() {
@@ -239,6 +282,20 @@ public abstract class ArticyObject {
 
     public void setDisplayName(String raw) {
         this.displayNameKey = raw;
+    }
+
+    /** LOCALIZED text; falls back to the raw value/key when unresolved. */
+    public String getText() {
+        return loc(text);
+    }
+
+    /** Raw text value from JSON (frequently a localization key). */
+    public String getRawText() {
+        return text;
+    }
+
+    public void setText(String text) {
+        this.text = text;
     }
 
     public String getExternalId() {
@@ -371,6 +428,19 @@ public abstract class ArticyObject {
         if (path == null) {
             return false;
         }
+        boolean captureDefault = !authoredDefaults.containsKey(path);
+        Object prev = captureDefault ? deepCopyValue(getProperty(path)) : null;
+        if (writePropertyRaw(path, value)) {
+            if (captureDefault) {
+                authoredDefaults.put(path, prev);
+            }
+            mutatedProperties.add(path);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean writePropertyRaw(String path, Object value) {
         int dot = path.indexOf('.');
         if (dot > 0 && dot < path.length() - 1) {
             String featureName = path.substring(0, dot);
@@ -378,7 +448,6 @@ public abstract class ArticyObject {
             Map<String, Object> feature = features.get(featureName);
             if (feature != null && feature.containsKey(propName)) {
                 feature.put(propName, value);
-                mutatedProperties.add(path);
                 return true;
             }
         }
@@ -386,16 +455,11 @@ public abstract class ArticyObject {
         for (Map<String, Object> feature : features.values()) {
             if (feature.containsKey(path)) {
                 feature.put(path, value);
-                mutatedProperties.add(path);
                 return true;
             }
         }
 
-        if (setUniversalProperty(path, value)) {
-            mutatedProperties.add(path);
-            return true;
-        }
-        return false;
+        return setUniversalProperty(path, value);
     }
 
     /**
@@ -406,6 +470,13 @@ public abstract class ArticyObject {
         return Collections.unmodifiableSet(new LinkedHashSet<>(mutatedProperties));
     }
 
+    /**
+     * Zero-copy unmodifiable view of {@link #mutatedProperties}.
+     */
+    public Set<String> getMutatedPropertiesView() {
+        return Collections.unmodifiableSet(mutatedProperties);
+    }
+
     /** True when at least one property has been mutated at runtime. */
     public boolean hasMutatedProperties() {
         return !mutatedProperties.isEmpty();
@@ -414,6 +485,53 @@ public abstract class ArticyObject {
     /** Forgets all recorded runtime mutations (e.g. after they have been persisted/reset). */
     public void clearMutatedProperties() {
         mutatedProperties.clear();
+        authoredDefaults.clear();
+    }
+
+    /**
+     * Restores every mutated property back to the authored default captured before its first
+     * runtime mutation, then clears both {@code mutatedProperties} and {@code authoredDefaults}.
+     */
+    public void revertMutatedProperties() {
+        for (String path : new ArrayList<>(mutatedProperties)) {
+            if (authoredDefaults.containsKey(path)) {
+                writePropertyRaw(path, deepCopyValue(authoredDefaults.get(path)));
+            }
+        }
+        mutatedProperties.clear();
+        authoredDefaults.clear();
+    }
+
+    /**
+     * Restores a property's value and mutation flag (used by shadow-state rollback so aborted
+     * speculative branches never leave {@code mutatedProperties} dirty).
+     */
+    public void restorePropertyState(String path, Object previousValue, boolean wasMutated) {
+        if (path == null) {
+            return;
+        }
+        writePropertyRaw(path, deepCopyValue(previousValue));
+        if (wasMutated) {
+            mutatedProperties.add(path);
+        } else {
+            mutatedProperties.remove(path);
+            authoredDefaults.remove(path);
+        }
+    }
+
+    /**
+     * Resolves a property path and, if the value is a string, runs it through the attached
+     * {@link LocalizationManager}. Returns {@code null} when the property is absent or null.
+     */
+    public String getLocalizedProperty(String path) {
+        Object v = getProperty(path);
+        if (v == null) {
+            return null;
+        }
+        if (v instanceof String) {
+            return loc((String) v);
+        }
+        return String.valueOf(v);
     }
 
     public String getPropertyAsString(String path, String def) {
@@ -480,6 +598,7 @@ public abstract class ArticyObject {
      */
     protected Object getUniversalProperty(String name) {
         if ("DisplayName".equals(name)) return displayNameKey;
+        if ("Text".equals(name)) return text;
         if ("TechnicalName".equals(name)) return technicalName;
         if ("ExternalId".equals(name)) return externalId;
         if ("Id".equals(name)) return id;
@@ -493,6 +612,10 @@ public abstract class ArticyObject {
     protected boolean setUniversalProperty(String name, Object value) {
         if ("DisplayName".equals(name)) {
             displayNameKey = value != null ? String.valueOf(value) : null;
+            return true;
+        }
+        if ("Text".equals(name)) {
+            text = value != null ? String.valueOf(value) : null;
             return true;
         }
         if ("TechnicalName".equals(name)) {

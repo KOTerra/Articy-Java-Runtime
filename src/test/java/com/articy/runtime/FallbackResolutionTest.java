@@ -198,16 +198,16 @@ public class FallbackResolutionTest {
         assertDoesNotThrow(() ->
                 l.engine.evaluateCondition("fallback(12345)", l.vm, l.provider, normal));
 
-        // Both resolve to null → treated as bare fallback() → false in normal mode.
+        // Explicit unknown target returns false (never falls back to bare fallback()).
         assertFalse(l.engine.evaluateCondition("fallback(\"NoSuchObject\")", l.vm, l.provider, normal));
         assertFalse(l.engine.evaluateCondition("fallback(12345)", l.vm, l.provider, normal));
         assertTrue(resolver.calls.isEmpty(),
                 "an unresolvable argument must not reach the resolver");
 
-        // ...and true in fallback mode, exactly like bare fallback().
+        // ...and still false in fallback mode because the named branching point does not exist.
         ScriptContext fb = ctxOn(l, START_MAIN, resolver, true);
-        assertTrue(l.engine.evaluateCondition("fallback(\"NoSuchObject\")", l.vm, l.provider, fb));
-        assertTrue(l.engine.evaluateCondition("fallback(12345)", l.vm, l.provider, fb));
+        assertFalse(l.engine.evaluateCondition("fallback(\"NoSuchObject\")", l.vm, l.provider, fb));
+        assertFalse(l.engine.evaluateCondition("fallback(12345)", l.vm, l.provider, fb));
         assertTrue(resolver.calls.isEmpty());
     }
 
